@@ -12,7 +12,9 @@ import bisect
 import csv
 import json
 import math
-from datetime import datetime
+import re
+from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,7 @@ from .base import (
     PnL,
     PricePoint,
     Trade,
+    WinRate,
 )
 
 def _parse_iso(text: str) -> float:
@@ -126,6 +129,113 @@ class TickTraderTradeLogAdapter(LogSourceAdapter):
                 if qty:
                     into.fills.append(Fills(ts=ts, slot=slot, count=int(qty)))
             into.add_price(self._symbol, PricePoint(ts=ts, price=price, trade=trade))
+
+
+_SLOT_REASON = re.compile(r"slot:([^:]+):")
+_FILL_STATUSES = ("PARTIALLY_FILLED", "FILLED")
+
+
+class TickTraderOrdersAdapter(LogSourceAdapter):
+    """Reads a multi-symbol run's `orders.txt` and realizes PnL per slot.
+
+    A multi-symbol `trade_log.csv` keys rows by *symbol*, and its `pnl` column
+    is one average-cost position per symbol shared by every slot trading it.
+    When slots share a leg (spread_mm's main leg, spread_zscore's both legs)
+    that books one slot's open position against another's fills, so the run's
+    "realized" PnL can even flip sign. Here each fill is attributed to its slot
+    and PnL is realized only when that slot's legs are all flat again.
+
+    Attribution: a PLACE intent carries `reason: "slot:<id>:..."` and the
+    REPORT written right after it carries the new order id. Fill reports carry
+    the *incremental* qty and its own avg price (partials included). Live fill
+    reports come off the broker stream stamped with utcnow(); everything else,
+    and every backtest line, is local time - hence `fills_utc`.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        run_date: str,
+        fee_per_contract: float = 0.0,
+        slot_fees: dict[str, float] | None = None,
+        fills_utc: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(path, **kwargs)
+        self._run_date = run_date
+        self._fee = fee_per_contract
+        self._slot_fees = slot_fees or {}
+        self._fills_utc = fills_utc
+        self._place_intent: dict[str, Any] | None = None
+        self._owner: dict[str, str] = {}  # order id -> slot
+        self._side: dict[str, str] = {}  # order id -> BUY/SELL, for fill reports without one
+        self._pos: dict[str, dict[str, float]] = {}  # slot -> symbol -> net qty
+        self._cash: dict[str, float] = {}  # slot -> open round trip's cash flow, fees included
+        self._realized: dict[str, float] = {}
+        self._wins: Counter[str] = Counter()
+        self._losses: Counter[str] = Counter()
+
+    def _epoch(self, timestamp: str, *, utc: bool) -> float:
+        fmt = "%Y%m%d %H:%M:%S.%f" if "." in timestamp else "%Y%m%d %H:%M:%S"
+        dt = datetime.strptime(f"{self._run_date} {timestamp}", fmt)
+        return (dt.replace(tzinfo=timezone.utc) if utc else dt).timestamp()
+
+    def parse_line(self, line: bytes, into: ParsedLog) -> None:
+        # orders.txt runs to hundreds of MB, mostly quote modifies and status
+        # echoes; skip those before paying for json.loads.
+        if self._place_intent is None and b'"INTENT"' not in line and b'FILLED"' not in line:
+            return
+        text = line.strip()
+        if not text:
+            return
+        row: dict[str, Any] = json.loads(text)
+        intent, self._place_intent = self._place_intent, None
+        if row.get("event") == "INTENT":
+            if row.get("action") == "PLACE":
+                self._place_intent = row
+            return
+        order_id = str(row.get("order_id") or "")
+        if not order_id:
+            return
+        if row.get("side"):
+            self._side.setdefault(order_id, row["side"])
+        if intent is not None and row.get("price") == intent.get("price") and row.get("side") == intent.get("side"):
+            match = _SLOT_REASON.match(intent.get("reason") or "")
+            if match:
+                self._owner.setdefault(order_id, match.group(1))
+        qty = float(row.get("filled_qty") or 0.0)
+        if row.get("status") in _FILL_STATUSES and qty > 0 and row.get("avg_price") is not None:
+            self._fill(row, order_id, qty, into)
+
+    def _fill(self, row: dict[str, Any], order_id: str, qty: float, into: ParsedLog) -> None:
+        symbol = str(row.get("slot_id") or "")  # orders.txt's slot_id column is the symbol
+        # ponytail: an order placed outside an intent (none seen so far) would
+        # land here; keep it visible under its symbol rather than drop it.
+        slot = self._owner.get(order_id, f"unattributed:{symbol}")
+        side = (row.get("side") or self._side.get(order_id) or "").upper()
+        price = float(row["avg_price"])
+        signed = qty if side == "BUY" else -qty
+        ts = self._epoch(str(row.get("ts") or ""), utc=self._fills_utc)
+
+        pos = self._pos.setdefault(slot, {})
+        pos[symbol] = pos.get(symbol, 0.0) + signed
+        fee = self._slot_fees.get(slot, self._fee) * qty
+        self._cash[slot] = self._cash.get(slot, 0.0) - signed * price - fee
+        flat = all(abs(v) < 1e-9 for v in pos.values())
+        if flat:
+            trip = self._cash.pop(slot)
+            self._realized[slot] = self._realized.get(slot, 0.0) + trip
+            (self._wins if trip > 0 else self._losses)[slot] += 1
+
+        trade = Trade(ts=ts, symbol=symbol, side=side.lower(), price=price, qty=qty, slot=slot)
+        into.trades.append(trade)
+        into.fills.append(Fills(ts=ts, slot=slot, count=int(qty)))
+        into.pnl.append(PnL(ts=ts, slot=slot, realized=self._realized.get(slot, 0.0)))
+        into.win_rates.append(
+            WinRate(ts=ts, slot=slot, wins=self._wins[slot], losses=self._losses[slot], open=not flat)
+        )
+        into.equity.append(EquityPoint(ts=ts, equity=sum(self._realized.values())))
 
 
 class TickTraderLatencyAdapter(LogSourceAdapter):

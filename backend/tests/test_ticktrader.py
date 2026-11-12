@@ -1,11 +1,74 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 
-from signal_deck.sources.ticktrader import TickTraderLatencyAdapter, TickTraderTradeLogAdapter
+import pytest
+
+from signal_deck.sources.ticktrader import (
+    TickTraderLatencyAdapter,
+    TickTraderOrdersAdapter,
+    TickTraderTradeLogAdapter,
+)
 
 TRADE_FIXTURE = Path(__file__).parent / "fixtures" / "ticktrader_trade_log.csv"
 LATENCY_FIXTURE = Path(__file__).parent / "fixtures" / "ticktrader_latency.jsonl"
+ORDERS_FIXTURE = Path(__file__).parent / "fixtures" / "ticktrader_multi_orders.jsonl"
+
+
+def _orders_adapter(tmp_path: Path, **kwargs) -> TickTraderOrdersAdapter:
+    path = tmp_path / "orders.txt"
+    path.write_bytes(ORDERS_FIXTURE.read_bytes())
+    kwargs.setdefault("run_date", "20261112")
+    kwargs.setdefault("fee_per_contract", 0.1)
+    kwargs.setdefault("fills_utc", True)
+    return TickTraderOrdersAdapter(path, **kwargs)
+
+
+def test_orders_adapter_realizes_pnl_per_slot_round_trip(tmp_path: Path):
+    # s_a and s_b share the MAIN leg. Realized PnL comes from each slot's own
+    # flat-to-flat round trip, not from one average-cost position per symbol:
+    # s_a's MAIN short (200.0) must not be blended with s_b's (200.5).
+    result = _orders_adapter(tmp_path).tail()
+
+    latest = {p.slot: p for p in result.pnl}
+    assert latest["s_a"].realized == pytest.approx(0.5 - 4 * 0.1)
+    assert latest["s_b"].realized == 0.0  # still open: nothing realized
+    assert result.equity[-1].equity == pytest.approx(0.1)
+
+    rates = {w.slot: w for w in result.win_rates}
+    assert (rates["s_a"].wins, rates["s_a"].losses, rates["s_a"].open) == (1, 0, False)
+    assert (rates["s_b"].wins, rates["s_b"].losses, rates["s_b"].open) == (0, 0, True)
+
+
+def test_orders_adapter_labels_trades_by_slot_and_counts_partial_fills(tmp_path: Path):
+    result = _orders_adapter(tmp_path).tail()
+
+    by_slot = {}
+    for trade in result.trades:
+        by_slot.setdefault(trade.slot, []).append((trade.symbol, trade.side, trade.qty, trade.price))
+    assert by_slot["s_a"] == [
+        ("FA", "buy", 1.0, 100.0),
+        ("MAIN", "sell", 1.0, 200.0),
+        ("FA", "sell", 1.0, 101.0),
+        ("MAIN", "buy", 1.0, 200.5),
+    ]
+    # A 2-lot order filled in two reports, each carrying its own increment.
+    assert by_slot["s_b"] == [
+        ("FB", "buy", 1.0, 50.0),
+        ("FB", "buy", 1.0, 50.2),
+        ("MAIN", "sell", 2.0, 200.5),
+    ]
+    assert sum(f.count for f in result.fills if f.slot == "s_b") == 4
+
+
+def test_orders_adapter_reads_live_fill_timestamps_as_utc(tmp_path: Path):
+    # Live fill reports come off the broker stream stamped with utcnow().
+    first_fill = _orders_adapter(tmp_path).tail().trades[0]
+    assert first_fill.ts == datetime(2026, 11, 12, 2, 0, 0, 100000, tzinfo=timezone.utc).timestamp()
+
+    backtest_fill = _orders_adapter(tmp_path, fills_utc=False).tail().trades[0]
+    assert backtest_fill.ts == datetime(2026, 11, 12, 2, 0, 0, 100000).timestamp()
 
 
 def test_normalizes_trade_and_pnl_rows(tmp_path: Path):
