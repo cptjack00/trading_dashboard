@@ -62,3 +62,20 @@ def test_process_control_settings_from_env(monkeypatch):
     assert str(settings.ticktrader_cwd) == "/opt/ticktrader"
     assert settings.ticktrader_backtest_cmd == "python -m ticktrader backtest --config"
     assert settings.ticktrader_live_cmd == "python -m ticktrader live --config"
+
+
+def test_log_identity_is_optional_and_off_by_default(settings):
+    assert settings.log_identity is None
+
+
+def test_log_identity_must_be_a_readable_file(monkeypatch, tmp_path):
+    monkeypatch.setenv("SIGNAL_DECK_SECRET", "s")
+    monkeypatch.setenv("SIGNAL_DECK_HOST", "100.64.0.1")
+    monkeypatch.setenv("SIGNAL_DECK_LOG_IDENTITY", str(tmp_path / "missing.key"))
+    with pytest.raises(ConfigError, match="SIGNAL_DECK_LOG_IDENTITY"):
+        Settings()
+
+    key = tmp_path / "log.key"
+    key.write_text("AGE-SECRET-KEY-1TEST\n")
+    monkeypatch.setenv("SIGNAL_DECK_LOG_IDENTITY", str(key))
+    assert Settings().log_identity == key

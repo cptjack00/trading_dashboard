@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .process_control import is_pid_alive
-from .sources.base import PnL, is_encrypted
+from .sources.base import PnL, is_locked
 from .sources.rustle import RustleAdapter
 from .sources.ticktrader import TickTraderTradeLogAdapter
 
@@ -149,19 +149,48 @@ def _run_started_at(run_dir: Path) -> float:
         return 0.0
 
 
-def _synthesize_manifest(run_dir: Path, root: Path) -> dict:
+def _synthesize_manifest(run_dir: Path, root: Path, *, project: str, cwd: Path | None = None) -> dict:
     run_id = str(run_dir.relative_to(root)).replace("/", "__")
     started_at = _run_started_at(run_dir)
-    return {
+    # ponytail: run_type is otherwise unknowable without a manifest -
+    # dashboard-launched backtests always carry one (they go through
+    # `--out`/StartRunRequest), so a manifest-less run defaults to "live".
+    # ticktrader-para is the one exception: it names a manually-run backtest's
+    # own session dir `backtest-<strategy>-<date>` (never `runner.pid`-bearing
+    # like its `ticktrader[-multi]-<date>-<time>` live sessions), so that's
+    # detectable without a manifest. Rustle has no equivalent marker.
+    run_type = "backtest" if project == "ticktrader" and run_dir.name.startswith("backtest-") else "live"
+    manifest = {
         "run_id": run_id,
-        # ponytail: run_type is unknowable without a manifest - dashboard-launched
-        # backtests always carry one (they go through `--out`), so a manifest-less
-        # run is always treated as "live" here; revisit if that stops holding.
-        "run_type": "live",
+        "run_type": run_type,
         "state": _manifestless_status(run_dir),
         "started_at": started_at,
         "ended_at": None,
     }
+    # A manifest-less ticktrader session still writes its own `config.toml`
+    # (the `symbol` it trades) right into `run_dir` - wiring it up here is what
+    # lets the Market tab resolve which `data/{symbol}/tick_data/` file to
+    # tail (see `_run_symbols`); without it a manifest-less run never shows
+    # any market data. Rustle has no such in-run-dir config to fall back to.
+    if project == "ticktrader" and (run_dir / "config.toml").is_file():
+        manifest["config_path"] = str(run_dir / "config.toml")
+    # ponytail: rustle drops no config into the run dir itself, but a
+    # production launch names the *mode_config* dir - `run_dir`'s parent, per
+    # `_find_manifestless_run_dirs`'s two-level `<mode>_<config>/<date>/`
+    # nesting - "{run_type}_{config_stem}" after the config it was started
+    # from (e.g. "live_prod_sectech_414_subset3" <-
+    # "configs/prod_sectech_414_subset3.toml"). Guess that path so the Market
+    # tab still resolves symbols for these. Falls back to no symbols, same as
+    # before, if the naming convention doesn't hold or `cwd` is unset.
+    elif project == "rustle" and cwd is not None:
+        prefix = f"{run_type}_"
+        parent_name = run_dir.parent.name
+        stem = parent_name[len(prefix):] if parent_name.startswith(prefix) else None
+        if stem:
+            guessed = cwd / "configs" / f"{stem}.toml"
+            if guessed.is_file():
+                manifest["config_path"] = str(guessed)
+    return manifest
 
 
 def _start_of_today() -> float:
@@ -200,17 +229,22 @@ def _is_worth_tracking(run_dir: Path, log_path: Path) -> bool:
     return _manifestless_status(run_dir) == "live"
 
 
-def iter_runs(root: Path, project: str) -> list[tuple[Path, dict]]:
+def iter_runs(root: Path, project: str, *, cwd: Path | None = None) -> list[tuple[Path, dict]]:
     """(run_dir, manifest) for every run under `root`: manifest-backed
     (`iter_manifests`) plus manifest-less ones discovered by trade-log presence -
-    the latter filtered to today-or-still-live, see `_is_worth_tracking`."""
+    the latter filtered to today-or-still-live, see `_is_worth_tracking`.
+
+    `cwd`, when given, is that project's independent-collector working
+    directory - passed through to `_synthesize_manifest` for its
+    manifest-less config_path guess (see there); omitted call sites just
+    keep today's behavior (no symbols for manifest-less rustle runs)."""
     pairs = iter_manifests(root)
     seen_ids = {manifest["run_id"] for _, manifest in pairs}
     log_name = _TRADE_LOG_NAMES[project]
     for run_dir in _find_manifestless_run_dirs(root, log_name):
         if not _is_worth_tracking(run_dir, run_dir / log_name):
             continue
-        manifest = _synthesize_manifest(run_dir, root)
+        manifest = _synthesize_manifest(run_dir, root, project=project, cwd=cwd)
         if manifest["run_id"] in seen_ids:
             continue
         pairs.append((run_dir, manifest))
@@ -220,7 +254,7 @@ def iter_runs(root: Path, project: str) -> list[tuple[Path, dict]]:
 def _pnl_or_locked(log_path: Path, adapter) -> list[PnL]:
     # An encrypted log with no key configured is never fed to an adapter -
     # `parse_line` expects plaintext and would raise on raw ciphertext bytes.
-    if not log_path.is_file() or is_encrypted(log_path):
+    if not log_path.is_file() or is_locked(log_path):
         return []
     return adapter.tail().pnl
 
@@ -358,7 +392,12 @@ def discover_all_runs(
 
 
 def find_run(
-    rustle_root: Path | None, ticktrader_root: Path | None, project: str, run_id: str
+    rustle_root: Path | None,
+    ticktrader_root: Path | None,
+    project: str,
+    run_id: str,
+    *,
+    cwd: Path | None = None,
 ) -> tuple[Path, dict] | None:
     """Locate a run's directory and manifest by project + run_id, for run-detail
     endpoints that need the underlying log path rather than a `RunSummary`.
@@ -366,7 +405,7 @@ def find_run(
     root = {"rustle": rustle_root, "ticktrader": ticktrader_root}.get(project)
     if root is None:
         return None
-    for run_dir, manifest in iter_runs(root, project):
+    for run_dir, manifest in iter_runs(root, project, cwd=cwd):
         if manifest["run_id"] == run_id:
             return run_dir, manifest
     return None

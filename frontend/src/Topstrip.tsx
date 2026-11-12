@@ -9,7 +9,9 @@ export default function Topstrip({ runs }: { runs: Run[] }) {
       {PROJECTS.map((project) => {
         const projectRuns = runs.filter((r) => r.project === project)
         const live = projectRuns.some((r) => r.status === 'live')
-        const pnl = projectRuns.reduce((sum, r) => sum + r.pnl, 0)
+        // Backtest PnL isn't real money moved - only live/stopped/crashed
+        // runs' PnL belongs in the account-level total up top.
+        const pnl = projectRuns.filter((r) => r.status !== 'backtest').reduce((sum, r) => sum + r.pnl, 0)
         return (
           <div className="channel" key={project}>
             <span className={`pulse-dot${live ? ' live' : ''}`} aria-hidden="true" />

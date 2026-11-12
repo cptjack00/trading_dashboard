@@ -32,7 +32,7 @@ from .sources.base import (
     PricePoint,
     Trade,
     WinRate,
-    is_encrypted,
+    is_locked,
 )
 from .sources.market_data import MarketTickAdapter
 from .sources.rustle import RustleAdapter, RustleHealthLogAdapter, _load_run_date, _load_slot_symbols
@@ -59,6 +59,21 @@ def _log_paths(run_dir: Path, project: str) -> list[Path]:
     if project == "rustle":
         return [run_dir / "trade_log.jsonl"]
     return ticktrader_log_paths(run_dir)
+
+
+def _log_signature(log_paths: list[Path]) -> tuple:
+    """(size, mtime) of each log file - changes whenever a log is still being
+    written, which a non-live status alone can't rule out (e.g. a tt-replay
+    launched outside the dashboard has no `runner.pid`, so it reads as
+    `unknown` while still writing)."""
+    sig = []
+    for path in log_paths:
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        sig.append((str(path), st.st_size, st.st_mtime_ns))
+    return tuple(sig)
 
 
 class _MergingAdapter:
@@ -139,6 +154,9 @@ def _run_symbols(project: str, manifest: dict) -> list[str]:
         data = tomllib.loads(Path(config_path).read_text())
     except (OSError, tomllib.TOMLDecodeError):
         return []
+    multi = data.get("multi_symbol")
+    if isinstance(multi, dict) and isinstance(multi.get("symbols"), list):
+        return sorted({s for s in multi["symbols"] if isinstance(s, str) and s})
     symbol = data.get("symbol")
     return [symbol] if isinstance(symbol, str) and symbol else []
 
@@ -319,7 +337,8 @@ class LiveIngestionManager:
         # `data/{symbol}/tick_data/{day}.txt` - see `_tail_market_prices`.
         self._cwds = {"rustle": rustle_cwd, "ticktrader": ticktrader_cwd}
         self._live: dict[RunKey, _LiveState] = {}
-        self._completed_cache: dict[RunKey, Overview] = {}
+        # Value: (log paths, their `_log_signature` when read, overview).
+        self._completed_cache: dict[RunKey, tuple[list[Path], tuple, Overview]] = {}
         self._task: asyncio.Task | None = None
 
     def start(self) -> None:
@@ -337,7 +356,7 @@ class LiveIngestionManager:
 
     def poll_once(self) -> None:
         """One tick: tail every currently-live run, drop ones that ended."""
-        found = find_all_live(self._rustle_root, self._ticktrader_root)
+        found = find_all_live(self._rustle_root, self._ticktrader_root, self._cwds)
         live_keys = set(found)
 
         for key in list(self._live):
@@ -356,7 +375,7 @@ class LiveIngestionManager:
 
         state = self._live.get(key)
         if state is None:
-            encrypted = any(is_encrypted(p) for p in log_paths)
+            encrypted = any(is_locked(p) for p in log_paths)
             if encrypted and project == "rustle":
                 # An encrypted trade_log.jsonl locks the whole run out of background
                 # polling, even though health_log.jsonl (a separate file) would still
@@ -494,10 +513,12 @@ class LiveIngestionManager:
             )
 
         cached = self._completed_cache.get(key)
-        if cached is not None:
-            return cached
+        if cached is not None and _log_signature(cached[0]) == cached[1]:
+            return cached[2]
 
-        found = find_run(self._rustle_root, self._ticktrader_root, project, run_id)
+        found = find_run(
+            self._rustle_root, self._ticktrader_root, project, run_id, cwd=self._cwds.get(project)
+        )
         if found is None:
             return None
         run_dir, manifest = found
@@ -525,7 +546,7 @@ class LiveIngestionManager:
                 symbol_prices=symbol_prices,
                 channel_latency=channel_latency,
             )
-        elif any(is_encrypted(p) for p in log_paths):
+        elif any(is_locked(p) for p in log_paths):
             overview = Overview(
                 run_id=run_id, project=project, status=status, encrypted_locked=True,
                 symbol_prices=symbol_prices,
@@ -554,7 +575,7 @@ class LiveIngestionManager:
             )
 
         if status != "live":
-            self._completed_cache[key] = overview
+            self._completed_cache[key] = (log_paths, _log_signature(log_paths), overview)
         return overview
 
     def live_pnl_totals(self) -> dict[RunKey, float]:
@@ -594,14 +615,17 @@ class LiveIngestionManager:
 
 
 def find_all_live(
-    rustle_root: Path | None, ticktrader_root: Path | None
+    rustle_root: Path | None,
+    ticktrader_root: Path | None,
+    cwds: dict[str, Path | None] | None = None,
 ) -> dict[RunKey, tuple[Path, dict, str]]:
     """Every currently-live run's (run_dir, manifest, project), keyed by (project, run_id)."""
+    cwds = cwds or {}
     live: dict[RunKey, tuple[Path, dict, str]] = {}
     for project, root in (("rustle", rustle_root), ("ticktrader", ticktrader_root)):
         if root is None:
             continue
-        for run_dir, manifest in iter_runs(root, project):
+        for run_dir, manifest in iter_runs(root, project, cwd=cwds.get(project)):
             if _status(run_type=manifest["run_type"], state=manifest["state"]) == "live":
                 live[(project, manifest["run_id"])] = (run_dir, manifest, project)
     return live

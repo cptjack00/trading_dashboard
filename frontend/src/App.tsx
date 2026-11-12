@@ -2,12 +2,24 @@ import { useCallback, useEffect, useState } from 'react'
 import ConfigRoots from './ConfigRoots'
 import NewRun from './NewRun'
 import RunComparison from './RunComparison'
-import RunList, { useRuns, type Run } from './RunList'
+import RunList, { useRuns, type Run, type RunStatus } from './RunList'
 import RunOverview from './RunOverview'
 import Topstrip from './Topstrip'
 
 function runKey(run: Run): string {
   return `${run.project}-${run.run_id}`
+}
+
+// Debounces the value fed to the backend query, not the input's own display -
+// the input always shows exactly what was typed; only the (network-triggering)
+// value it feeds downstream lags behind by `delayMs`.
+function useDebounced<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = useState(value)
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), delayMs)
+    return () => clearTimeout(timer)
+  }, [value, delayMs])
+  return debounced
 }
 
 type AuthState = 'checking' | 'authenticated' | 'anonymous'
@@ -60,8 +72,23 @@ function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
   )
 }
 
+const RUN_PROJECTS = ['rustle', 'ticktrader'] as const
+
 function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
-  const { runs, refresh: refreshRuns } = useRuns()
+  // Unscoped by the rail's own filters/tab, so the topstrip totals and an
+  // already-open run selection stay correct (and don't vanish) no matter
+  // what the rail is currently filtered down to.
+  const { runs: allRuns, refresh: refreshAllRuns } = useRuns({}, 200)
+  const [runProject, setRunProject] = useState<'' | (typeof RUN_PROJECTS)[number]>('')
+  const [runQuery, setRunQuery] = useState('')
+  const debouncedRunQuery = useDebounced(runQuery, 300)
+  const [runStatus, setRunStatus] = useState<RunStatus | ''>('')
+  const {
+    runs: railRuns,
+    total: railTotal,
+    loadMore,
+    refresh: refreshRailRuns,
+  } = useRuns({ project: runProject, status: runStatus, q: debouncedRunQuery })
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   // Total pnl for whichever run's Overview is currently open, pushed live off
   // its SSE stream - overrides that one run's poll-derived `pnl` so the rail
@@ -74,12 +101,20 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
   const [showNewRun, setShowNewRun] = useState(false)
   const [railCollapsed, setRailCollapsed] = useState(false)
 
-  const selectedRun = selectedKey ? runs.find((r) => runKey(r) === selectedKey) ?? null : null
+  const selectedRun = selectedKey ? allRuns.find((r) => runKey(r) === selectedKey) ?? null : null
   const onLivePnl = useCallback(
     (pnl: number | null) => setLivePnl(pnl === null || !selectedKey ? null : { key: selectedKey, pnl }),
     [selectedKey],
   )
-  const runsForDisplay = livePnl ? runs.map((r) => (runKey(r) === livePnl.key ? { ...r, pnl: livePnl.pnl } : r)) : runs
+  const applyLivePnl = (list: Run[]) =>
+    livePnl ? list.map((r) => (runKey(r) === livePnl.key ? { ...r, pnl: livePnl.pnl } : r)) : list
+  const runsForDisplay = applyLivePnl(allRuns)
+  const railRunsForDisplay = applyLivePnl(railRuns)
+
+  function refreshRuns() {
+    refreshAllRuns()
+    refreshRailRuns()
+  }
 
   function selectRun(run: Run) {
     setComparing(null)
@@ -110,10 +145,10 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
       <div className="workspace">
         {!railCollapsed && (
           <aside className="rail">
-            <button className="rail-collapse" onClick={() => setRailCollapsed(true)} title="Collapse panel">
-              ⟨⟨
-            </button>
             <div className="rail-head">
+              <button className="rail-collapse" onClick={() => setRailCollapsed(true)} title="Collapse panel">
+                ⟨⟨
+              </button>
               <span className="eyebrow">Runs</span>
               <div className="rail-actions">
                 <button className="new-run-btn" onClick={refreshRuns} title="Rescan runs now">
@@ -130,14 +165,49 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
                 </button>
               </div>
             </div>
+            <div className="rail-tabs">
+              <button className={`rail-tab${runProject === '' ? ' on' : ''}`} onClick={() => setRunProject('')}>
+                All
+              </button>
+              {RUN_PROJECTS.map((project) => (
+                <button
+                  key={project}
+                  className={`rail-tab ${project}${runProject === project ? ' on' : ''}`}
+                  onClick={() => setRunProject(project)}
+                >
+                  {project}
+                </button>
+              ))}
+            </div>
+            <div className="rail-filters">
+              <input
+                type="search"
+                placeholder="Search run id…"
+                value={runQuery}
+                onChange={(e) => setRunQuery(e.target.value)}
+              />
+              <select value={runStatus} onChange={(e) => setRunStatus(e.target.value as RunStatus | '')}>
+                <option value="">All statuses</option>
+                <option value="live">Live</option>
+                <option value="stopped">Stopped</option>
+                <option value="crashed">Crashed</option>
+                <option value="backtest">Backtest</option>
+                <option value="unknown">Unknown</option>
+              </select>
+            </div>
             <RunList
-              runs={runsForDisplay}
+              runs={railRunsForDisplay}
               activeKey={selectedKey ?? undefined}
               onSelectRun={selectRun}
               compareMode={compareMode}
               selectedKeys={new Set(compareSelection.map(runKey))}
               onToggleCompare={toggleCompareSelection}
             />
+            {railRuns.length < railTotal && (
+              <button className="new-run-btn" onClick={loadMore}>
+                Load more ({railRuns.length} of {railTotal})
+              </button>
+            )}
             {compareMode && (
               <div className="compare-bar">
                 <span>{compareSelection.length} of 2–4 runs selected</span>

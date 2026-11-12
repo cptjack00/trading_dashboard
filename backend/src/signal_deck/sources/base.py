@@ -12,14 +12,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, ClassVar
 
+from . import sealed
+
 KeyResolver = Callable[[], bytes]
 DecodeFn = Callable[[bytes, "bytes | KeyResolver | None", bool], bytes]
 
 
 def _plaintext_decoder(raw_line: bytes, key: "bytes | KeyResolver | None", encrypted: bool) -> bytes:
-    # ponytail: no AEAD decode implemented yet, even when the magic header marks a
-    # file encrypted. Real per-line decryption arrives via a `decoder` passed to the
-    # adapter once the writer-side scheme (key format, framing) is decided.
+    # The `decoder=` default. Never called as-is: `LogSourceAdapter` swaps it
+    # for a `sealed.SealedDecoder`, which passes plaintext through the same way.
     return raw_line
 
 
@@ -96,6 +97,10 @@ class LatencySample:
     mean: float
     p99: float
     p999: float
+    # True when the percentile fell past the histogram's last finite bucket:
+    # the value is then only a floor (that bucket's bound), not an estimate.
+    p99_capped: bool = False
+    p999_capped: bool = False
 
 
 @dataclass
@@ -123,8 +128,9 @@ class LogSourceAdapter(ABC):
     """Incrementally tails a log file and normalizes new lines into a `ParsedLog`.
 
     Construction accepts an opaque decryption `key` (or a resolver called to
-    fetch one) plus a pluggable `decoder` seam. Decryption itself isn't
-    implemented yet; the default decoder is a plaintext passthrough. The
+    fetch one) plus a pluggable `decoder` seam. The default decoder opens
+    sealed lines with the configured age identity (`sealed.py`) and passes
+    plaintext through. The
     first bytes of the file are sniffed for `MAGIC_HEADER` — present, the
     header line is stripped and later lines are handed to the decoder with
     `encrypted=True`; absent, the file is (and stays) parsed as plaintext.
@@ -141,7 +147,10 @@ class LogSourceAdapter(ABC):
     ) -> None:
         self._path = path
         self._key = key
-        self._decoder = decoder
+        # The default opens sealed lines when an identity is configured (see
+        # `sealed.py`) and passes plaintext through unchanged. A fresh instance
+        # per adapter, because it carries that file's line key.
+        self._decoder = sealed.SealedDecoder() if decoder is _plaintext_decoder else decoder
         self._offset = 0
         self._buffer = b""
         self._header_checked = False
@@ -195,3 +204,18 @@ def is_encrypted(path: Path) -> bool:
             return f.read(len(header)) == header
     except OSError:
         return False
+
+
+def is_locked(path: Path) -> bool:
+    """True if `path` is sealed and can't be opened here: no identity configured,
+    or a log sealed to a different recipient. Locked logs must never be fed to an
+    adapter. A sealed log that *can* be opened is read like any plaintext one."""
+    if not is_encrypted(path):
+        return False
+    try:
+        with path.open("rb") as f:
+            f.readline()  # the MAGIC_HEADER line
+            key_line = f.readline().rstrip(b"\n")
+    except OSError:
+        return True
+    return sealed.cipher_for(key_line) is None

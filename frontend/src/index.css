@@ -261,10 +261,16 @@ select:focus-visible {
 
 /* Floats on the rail/stage border seam instead of sitting in .rail-actions -
    that row is already tight with 3 buttons in a 320px rail, and a 4th
-   competing for the same space is too easy to lose to wrapping. */
+   competing for the same space is too easy to lose to wrapping. Anchored to
+   .rail-head's own bottom edge (top: 100%, centered on that edge) rather
+   than a fixed pixel offset from the top of .rail or the header's own
+   center - it sits right where the header ends no matter how tall the
+   header is or what's stacked below, so it can't drift into overlapping
+   either the actions row above it or new rows added below it. */
 .rail-collapse {
   position: absolute;
-  top: 60px;
+  top: 100%;
+  transform: translateY(-50%);
   right: -13px;
   z-index: 2;
   background: var(--panel);
@@ -282,6 +288,9 @@ select:focus-visible {
   justify-content: space-between;
   border-bottom: 1px solid var(--hairline-soft);
   gap: 8px;
+}
+.rail-head {
+  position: relative;
 }
 .rail-foot {
   border-bottom: none;
@@ -309,6 +318,53 @@ select:focus-visible {
   border-color: var(--phosphor);
   color: var(--phosphor);
   background: var(--phosphor-soft);
+}
+
+.rail-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 16px 10px;
+}
+.rail-tab {
+  flex: 1;
+  background: transparent;
+  border: 1px solid var(--hairline);
+  color: var(--ink-dim);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 6px;
+}
+.rail-tab.on {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--ink);
+}
+.rail-tab.rustle.on {
+  background: rgba(95, 168, 255, 0.14);
+  color: var(--rustle);
+}
+.rail-tab.ticktrader.on {
+  background: rgba(199, 146, 234, 0.14);
+  color: var(--ticktrader);
+}
+
+.rail-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 16px 12px;
+  border-bottom: 1px solid var(--hairline-soft);
+}
+.rail-filters input,
+.rail-filters select {
+  background: transparent;
+  border: 1px solid var(--hairline);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 6px;
+  width: 100%;
 }
 
 .run-list {

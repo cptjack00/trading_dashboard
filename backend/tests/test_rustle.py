@@ -201,6 +201,7 @@ def test_health_log_diffs_consecutive_cumulative_snapshots(tmp_path: Path):
     # p99/p999 interpolated within the (0.01, 0.025] bucket the one sample fell into.
     assert round(sample.p99, 3) == 24.85
     assert round(sample.p999, 3) == 24.985
+    assert not sample.p99_capped and not sample.p999_capped
 
 
 def test_health_log_counter_reset_is_treated_as_a_new_baseline(tmp_path: Path):
@@ -219,3 +220,19 @@ def test_health_log_counter_reset_is_treated_as_a_new_baseline(tmp_path: Path):
     [sample] = result.channel_latency["api:order_place"]
     assert sample.ts == 7.0
     assert sample.mean == 20.0  # 0.02s delta-sum / 1 delta-sample from the post-reset baseline
+
+
+def test_health_log_percentile_past_last_bucket_is_flagged_capped(tmp_path: Path):
+    # Every sample slower than the last finite bound (1s) lands in the implicit
+    # +Inf bucket - p99 can only be reported as ">= 1s", while mean stays exact.
+    path = tmp_path / "health_log.jsonl"
+    lines = [
+        _health_line(1000, endpoint="order_place", count=0, total=0.0, buckets=[(0.5, 0), (1.0, 0)]),
+        _health_line(6000, endpoint="order_place", count=2, total=38.0, buckets=[(0.5, 0), (1.0, 0)]),
+    ]
+    path.write_text("\n".join(lines) + "\n")
+
+    [sample] = RustleHealthLogAdapter(path).tail().channel_latency["api:order_place"]
+    assert sample.mean == 19000.0
+    assert sample.p99 == 1000.0 and sample.p99_capped
+    assert sample.p999 == 1000.0 and sample.p999_capped

@@ -69,6 +69,7 @@ class RustleAdapter(LogSourceAdapter):
         self._slot_open_realized: dict[str, float] = {}
         self._slot_wins: dict[str, int] = {}
         self._slot_losses: dict[str, int] = {}
+        self._slot_fill_count: dict[str, int] = {}
 
     def _epoch(self, timestamp: str) -> float:
         dt = datetime.strptime(f"{self._run_date} {timestamp}", "%Y%m%d %H:%M:%S.%f")
@@ -97,8 +98,17 @@ class RustleAdapter(LogSourceAdapter):
 
         # A win/loss is scored once per round trip (flat -> flat), not per fill:
         # an opening fill just moves the slot into a position, it doesn't realize
-        # a trade outcome on its own. `position == 0` is rustle's own flat marker.
-        if row["position"] == 0:
+        # a trade outcome on its own. `row["position"]` is *not* this slot's own
+        # flat marker - it's `lane.state.position().qty`, the commingled position
+        # of every slot sharing that symbol's lane (engine.rs `build_log_row`), so
+        # it almost never reads 0 at a single slot's own round trip. This
+        # strategy's order size is always 1 and every opening fill is followed by
+        # exactly one closing fill back to flat, so a round trip completes every
+        # 2 fills instead.
+        fill_count = self._slot_fill_count.get(slot, 0) + 1
+        self._slot_fill_count[slot] = fill_count
+        is_flat = fill_count % 2 == 0
+        if is_flat:
             open_realized = self._slot_open_realized.get(slot, 0.0)
             delta = realized - open_realized
             if delta > 0:
@@ -110,7 +120,7 @@ class RustleAdapter(LogSourceAdapter):
             WinRate(
                 ts=ts, slot=slot,
                 wins=self._slot_wins.get(slot, 0), losses=self._slot_losses.get(slot, 0),
-                open=row["position"] != 0,
+                open=not is_flat,
             )
         )
 
@@ -156,9 +166,13 @@ def _bucket_percentile(buckets: list[tuple[float, int]], total: int, pct: float)
             return le if span <= 0 else prev_le + (rank - prev_count) / span * (le - prev_le)
         prev_le, prev_count = le, count
     # Rank spills past the last finite bucket, i.e. into the implicit +Inf
-    # bucket `health_log.jsonl` doesn't carry - clamp to the last bound as a
-    # best-effort estimate rather than claiming a value we don't have.
+    # bucket `health_log.jsonl` doesn't carry - clamp to the last bound, which
+    # is only a floor (see `_spills_past_buckets`), not an estimate.
     return prev_le
+
+
+def _spills_past_buckets(buckets: list[tuple[float, int]], total: int, pct: float) -> bool:
+    return total > 0 and bool(buckets) and buckets[-1][1] < pct * total
 
 
 class RustleHealthLogAdapter(LogSourceAdapter):
@@ -215,5 +229,7 @@ class RustleHealthLogAdapter(LogSourceAdapter):
                         mean=(delta_sum / delta_count) * 1000,
                         p99=_bucket_percentile(delta_buckets, delta_count, 0.99) * 1000,
                         p999=_bucket_percentile(delta_buckets, delta_count, 0.999) * 1000,
+                        p99_capped=_spills_past_buckets(delta_buckets, delta_count, 0.99),
+                        p999_capped=_spills_past_buckets(delta_buckets, delta_count, 0.999),
                     ),
                 )

@@ -62,7 +62,10 @@ class TickTraderTradeLogAdapter(LogSourceAdapter):
     def _epoch(self, timestamp: str) -> float:
         if not timestamp:
             return 0.0
-        dt = datetime.strptime(f"{self._run_date} {timestamp}", "%Y%m%d %H:%M:%S.%f")
+        # ponytail: some rows omit the fractional-second suffix; fall back to a
+        # whole-second format instead of crashing the whole run-discovery scan.
+        fmt = "%Y%m%d %H:%M:%S.%f" if "." in timestamp else "%Y%m%d %H:%M:%S"
+        dt = datetime.strptime(f"{self._run_date} {timestamp}", fmt)
         return dt.timestamp()
 
     def parse_line(self, line: bytes, into: ParsedLog) -> None:

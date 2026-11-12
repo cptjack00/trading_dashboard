@@ -1,6 +1,6 @@
 import { LineChart } from './charts'
 
-type LatencySample = { ts: number; mean: number; p99: number; p999: number }
+type LatencySample = { ts: number; mean: number; p99: number; p999: number; p99_capped?: boolean; p999_capped?: boolean }
 type HealthPoint = { ts: number; component: string; ok: boolean; detail: string | null }
 
 const METRIC_COLORS: Record<'mean' | 'p99' | 'p999', string> = {
@@ -49,9 +49,9 @@ export default function RunLatency({
             <p className="latency-stats">
               <span style={{ color: METRIC_COLORS.mean }}>mean {latest.mean.toFixed(1)}ms</span>
               {' · '}
-              <span style={{ color: METRIC_COLORS.p99 }}>p99 {latest.p99.toFixed(1)}ms</span>
+              <span style={{ color: METRIC_COLORS.p99 }}>p99 {latest.p99_capped ? '≥' : ''}{latest.p99.toFixed(1)}ms</span>
               {' · '}
-              <span style={{ color: METRIC_COLORS.p999 }}>p999 {latest.p999.toFixed(1)}ms</span>
+              <span style={{ color: METRIC_COLORS.p999 }}>p999 {latest.p999_capped ? '≥' : ''}{latest.p999.toFixed(1)}ms</span>
             </p>
             <LineChart
               series={[

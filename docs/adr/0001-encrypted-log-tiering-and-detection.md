@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (design only — the writer-side encryption itself is not implemented in this repo; see spec §"Encrypted trade/fill logs" and §Out of Scope).
+Accepted, and implemented: rustle writes sealed trade logs (`tt_log::LineSealSink`) and this repo reads them (`sources/sealed.py`). See "Implementation" below.
 
 ## Context
 
@@ -43,3 +43,37 @@ A self-describing header (checked once per file, before any line parsing starts)
 - The decoder itself is not implemented yet (`_plaintext_decoder` is a passthrough regardless of the `encrypted` flag) — key resolution (env var, operator-entered secret, KMS) is explicitly deferred to whenever the writer-side scheme is built.
 - Until a key is configured, `is_encrypted()` lets the dashboard detect an encrypted file without attempting to parse it, so a run with no key configured degrades to "🔒 encrypted — no key configured" for Overview/Performance rather than crashing or hiding the run.
 - The seam lives on the shared `LogSourceAdapter` base class, used by both `sources/rustle.py` and `sources/ticktrader.py`, even though only `rustle` currently plans to colocate — cheap now, avoids a second redesign if TickTrader-para's live trading ever moves too.
+
+## Implementation
+
+The writer is rustle's `tt_log::LineSealSink`, which runs whenever a rustle
+config sets `[observability] log_recipients`. Framing is per line, as decided
+above:
+
+```text
+#SIGNAL-DECK-ENC-V1
+age:<base64 of an age file wrapping the file's 32-byte line key>
+<base64(nonce[12] + ChaCha20-Poly1305(line key, nonce, line))>   one per row
+```
+
+The open question about key management is settled by making the scheme hybrid
+rather than symmetric. A shared symmetric key would have had to live on the
+trading box, where root could read it, which would defeat the purpose. Instead,
+each file gets a fresh line key that leaves the writer only wrapped to an age
+**public** key. Reading needs the matching age identity, which this dashboard
+takes from `SIGNAL_DECK_LOG_IDENTITY` and unwraps once per file with the `age`
+CLI. After that, each line is one in-process AEAD open: a full day (375k rows)
+parses in 1.8 s, against 1.1 s for plaintext.
+
+- `sources/sealed.py` holds the per-file `SealedDecoder`. `LogSourceAdapter`
+  uses it by default, and it passes plaintext through unchanged.
+- `is_locked(path)` replaces `is_encrypted(path)` as the gate. A run is locked
+  only when it is sealed **and** cannot be opened (no identity, or the wrong
+  one), so a readable sealed run gets live polling and every chart.
+- A line that fails to decrypt is skipped with a warning rather than raised, so
+  one damaged line does not take a run off the dashboard. rustle's
+  `tools/decrypt_trade_log.py` is the strict reader.
+- `tests/fixtures/rustle_sample.sealed.jsonl` was produced by rustle's real
+  writer, so the tests check the reader against the engine's output, not against
+  itself.
+

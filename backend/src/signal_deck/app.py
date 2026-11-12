@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -19,6 +19,7 @@ from .config_discovery import PROJECTS, add_config_root, load_config_roots, scan
 from .live import TRADE_TAPE_LIMIT, LiveIngestionManager
 from .process_control import ProcessRegistry, RunNotFoundError
 from .runs import discover_all_runs
+from .sources import sealed
 
 DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 
@@ -90,6 +91,7 @@ def _overview_json(overview) -> dict:
 
 
 def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIST) -> FastAPI:
+    sealed.set_identity(settings.log_identity)
     live_manager = LiveIngestionManager(
         settings.rustle_runs_dir, settings.ticktrader_runs_dir,
         settings.rustle_cwd, settings.ticktrader_cwd,
@@ -136,14 +138,26 @@ def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIS
         return {"authenticated": True}
 
     @app.get("/api/runs")
-    def list_runs(request: Request) -> list[dict]:
+    def list_runs(
+        request: Request,
+        response: Response,
+        project: str | None = None,
+        status: str | None = None,
+        q: str | None = None,
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+    ) -> list[dict]:
         require_session(request)
+        if project is not None and project not in PROJECTS:
+            raise HTTPException(status_code=404, detail="unknown project")
         # Reconciles tracked runs' liveness on the same cadence the frontend
         # already polls this endpoint at, rather than running a second background loop.
         process_registry.reconcile()
+        # A project filter skips scanning the other project's root entirely,
+        # rather than discovering everything and throwing half of it away.
         runs = discover_all_runs(
-            settings.rustle_runs_dir,
-            settings.ticktrader_runs_dir,
+            settings.rustle_runs_dir if project in (None, "rustle") else None,
+            settings.ticktrader_runs_dir if project in (None, "ticktrader") else None,
             # Live runs' PnL comes from live_manager's own ~1s incremental tail
             # instead of re-parsing each run's whole log here too - a run's own
             # Overview stream (SSE) is where per-second freshness actually
@@ -152,7 +166,15 @@ def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIS
             # every 60s, plus an on-demand manual rescan).
             live_pnl=live_manager.live_pnl_totals(),
         )
-        return [asdict(run) for run in runs]
+        if status is not None:
+            runs = [r for r in runs if r.status == status]
+        if q:
+            needle = q.lower()
+            runs = [r for r in runs if needle in r.run_id.lower()]
+        # Newest first, so pagination pages through most-recent-to-oldest.
+        runs.sort(key=lambda r: r.started_at, reverse=True)
+        response.headers["X-Total-Count"] = str(len(runs))
+        return [asdict(run) for run in runs[offset : offset + limit]]
 
     def _require_known_project(project: str) -> None:
         if project not in PROJECTS:

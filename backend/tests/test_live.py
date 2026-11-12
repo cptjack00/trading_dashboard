@@ -4,6 +4,8 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from signal_deck.live import LiveIngestionManager
 from signal_deck.sources.base import LogSourceAdapter
 
@@ -66,7 +68,7 @@ def test_poll_once_tails_live_run_and_pushes_to_subscribers(tmp_path: Path):
     assert len(delta.trades) == 1
 
 
-def test_completed_run_is_read_once_and_cached(tmp_path: Path):
+def test_completed_run_is_cached_until_its_log_changes(tmp_path: Path):
     root = tmp_path / "rustle-runs"
     run_dir = root / "run-1"
     _write_manifest(run_dir, run_id="run-1", run_type="live", state="stopped", started_at=1.0, ended_at=5.0)
@@ -81,8 +83,11 @@ def test_completed_run_is_read_once_and_cached(tmp_path: Path):
     with (run_dir / "trade_log.jsonl").open("a") as f:
         f.write(json.dumps(_filled_row("s1", "09:00:01.000", 999.0)) + "\n")
 
+    # A run can read as non-live while still writing (e.g. a manually launched
+    # tt-replay with no runner.pid) - a grown log must not serve the stale snapshot.
     second = manager.get_overview("rustle", "run-1")
-    assert second is first  # cached - the appended line was never read
+    assert [p.equity for p in second.equity] == [42.0, 999.0]
+    assert manager.get_overview("rustle", "run-1") is second  # unchanged log -> cached
 
 
 def test_encrypted_live_run_is_locked_not_parsed(tmp_path: Path):
@@ -102,6 +107,31 @@ def test_encrypted_live_run_is_locked_not_parsed(tmp_path: Path):
     assert overview.equity == []
     assert overview.trades == []
     assert manager.subscribe("rustle", "run-1") is None  # never polled in the background
+
+
+def test_sealed_run_with_identity_is_readable_not_locked(tmp_path: Path):
+    import shutil
+
+    from signal_deck.sources import sealed
+
+    fixtures = Path(__file__).parent / "fixtures"
+    if shutil.which("age") is None:
+        pytest.skip("needs the age CLI")
+    root = tmp_path / "rustle-runs"
+    run_dir = root / "run-1"
+    _write_manifest(run_dir, run_id="run-1", run_type="live", state="live", started_at=1.0, ended_at=None)
+    shutil.copy(fixtures / "rustle_sample.sealed.jsonl", run_dir / "trade_log.jsonl")
+    sealed.set_identity(fixtures / "sealed_test_only.key")
+    try:
+        manager = LiveIngestionManager(root, None)
+        manager.poll_once()
+        overview = manager.get_overview("rustle", "run-1")
+    finally:
+        sealed.set_identity(None)
+
+    assert overview.encrypted_locked is False
+    assert overview.trades
+    assert manager.subscribe("rustle", "run-1") is not None  # polled live like a plaintext run
 
 
 def test_encrypted_completed_run_is_locked_on_demand(tmp_path: Path):
@@ -175,7 +205,9 @@ def test_performance_and_market_data_flows_for_live_rustle_run(tmp_path: Path):
     [pnl] = overview.pnl
     assert (pnl.slot, pnl.realized, pnl.unrealized) == ("s1", 1.0, 0.0)
     [win_rate] = overview.win_rates
-    assert (win_rate.wins, win_rate.losses) == (1, 0)  # flat -> flat, 0 -> 1.0 is a win
+    # Order size is 1 and every open is followed by one closing fill - a
+    # round trip completes every 2 fills, not on this first, opening one.
+    assert (win_rate.wins, win_rate.losses) == (0, 0)
     [fill] = overview.fills
     assert fill.count == 1
     # One chart for the real symbol every "s1"-labeled slot trades, read from
@@ -197,7 +229,7 @@ def test_performance_and_market_data_flows_for_live_rustle_run(tmp_path: Path):
     [pnl] = overview.pnl
     assert pnl.realized == -2.0  # latest wins, not summed
     [win_rate] = overview.win_rates
-    assert (win_rate.wins, win_rate.losses) == (1, 1)  # second round trip's delta (1.0 -> -2.0) is a loss
+    assert (win_rate.wins, win_rate.losses) == (0, 1)  # 2nd fill closes the round trip: delta 0.0 -> -2.0 is a loss
     assert [p.price for p in overview.symbol_prices["XYZ-PERP"]] == [10.5, 9.5]
 
 
@@ -451,3 +483,30 @@ def test_ticktrader_live_run_uses_symbol_from_manifest(tmp_path: Path):
     [trade] = overview.trades
     assert trade.symbol == "XYZ-PERP"
     assert trade.side == "buy"
+
+
+def test_ticktrader_multi_symbol_config_resolves_market_prices_for_every_symbol(tmp_path: Path):
+    # A multi-symbol ticktrader launch's config.toml carries its symbols
+    # under `[multi_symbol].symbols`, not the flat `symbol = "..."` a
+    # single-symbol run writes - without reading that shape too, the Market
+    # tab stays empty for every multi-symbol run.
+    root = tmp_path / "tt-runs"
+    run_dir = root / "ticktrader-multi-20260904-084701"
+    run_dir.mkdir(parents=True)
+    (run_dir / "trade_log.csv").write_text("timestamp,type,trade_price\n")
+    (run_dir / "config.toml").write_text(
+        '[multi_symbol]\nstrategy = "s1"\nsymbols = ["41I1G9000", "41I1GA000"]\n'
+    )
+
+    cwd = tmp_path / "tt-cwd"
+    day = "20260904"  # the run dir's own date, which `ticktrader_run_date` resolves
+    for symbol in ("41I1G9000", "41I1GA000"):
+        tick_dir = cwd / "data" / symbol / "tick_data"
+        tick_dir.mkdir(parents=True)
+        (tick_dir / f"{day}.txt").write_text('09:00:00.500 {"price":10.5,"qty":1,"side":"buy"}\n')
+
+    manager = LiveIngestionManager(None, root, None, cwd)
+    manager.poll_once()
+
+    overview = manager.get_overview("ticktrader", "ticktrader-multi-20260904-084701")
+    assert set(overview.symbol_prices) == {"41I1G9000", "41I1GA000"}

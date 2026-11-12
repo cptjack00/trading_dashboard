@@ -73,10 +73,16 @@ def test_plaintext_log_without_marker_parses_normally(tmp_path: Path):
     assert [t.symbol for t in result.trades] == ["AAA", "BBB"]
 
 
+def _passthrough(raw_line: bytes, key: object, encrypted: bool) -> bytes:
+    # Header handling only: the default decoder would (rightly) refuse to hand
+    # these unsealed test lines on as if they were decrypted.
+    return raw_line
+
+
 def test_magic_header_is_detected_and_stripped(tmp_path: Path):
     path = tmp_path / "log.txt"
     path.write_bytes(LogSourceAdapter.MAGIC_HEADER + b"\nAAA\n")
-    adapter = _EchoAdapter(path)
+    adapter = _EchoAdapter(path, decoder=_passthrough)
     result = adapter.tail()
     assert [t.symbol for t in result.trades] == ["AAA"]
     assert adapter.encrypted is True
@@ -85,7 +91,7 @@ def test_magic_header_is_detected_and_stripped(tmp_path: Path):
 def test_incomplete_magic_header_waits_for_more_bytes(tmp_path: Path):
     path = tmp_path / "log.txt"
     path.write_bytes(LogSourceAdapter.MAGIC_HEADER[:4])
-    adapter = _EchoAdapter(path)
+    adapter = _EchoAdapter(path, decoder=_passthrough)
     result = adapter.tail()
     assert result.trades == []
 

@@ -12,7 +12,7 @@ type WinRatePoint = { ts: number; slot: string; wins: number; losses: number; op
 type FillsPoint = { ts: number; slot: string; count: number }
 type HealthPoint = { ts: number; component: string; ok: boolean; detail: string | null }
 type PricePoint = { ts: number; price: number; trade: TradeRow | null }
-type LatencySample = { ts: number; mean: number; p99: number; p999: number }
+type LatencySample = { ts: number; mean: number; p99: number; p999: number; p99_capped?: boolean; p999_capped?: boolean }
 
 type Overview = {
   run_id: string

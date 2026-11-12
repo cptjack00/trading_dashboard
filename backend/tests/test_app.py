@@ -125,6 +125,54 @@ def test_runs_aggregates_discovered_runs(settings, tmp_path):
     assert run["pnl"] == 3.5
 
 
+def _write_bare_run(tmp_path: Path, *, run_id: str, state: str, started_at: float) -> Path:
+    run_dir = tmp_path / "rustle-runs" / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(
+        json.dumps(
+            {"run_id": run_id, "run_type": "live", "state": state, "started_at": started_at, "ended_at": None}
+        )
+    )
+    return run_dir
+
+
+def test_runs_query_and_pagination(settings, tmp_path):
+    settings.rustle_runs_dir = tmp_path / "rustle-runs"
+    for i in range(3):
+        _write_bare_run(tmp_path, run_id=f"live-{i}", state="live", started_at=float(i))
+    _write_bare_run(tmp_path, run_id="stopped-0", state="stopped", started_at=10.0)
+
+    client = make_client(settings, tmp_path)
+    login(client)
+
+    # newest-first ordering
+    resp = client.get("/api/runs")
+    assert [r["run_id"] for r in resp.json()] == ["stopped-0", "live-2", "live-1", "live-0"]
+    assert resp.headers["X-Total-Count"] == "4"
+
+    # status filter
+    resp = client.get("/api/runs", params={"status": "live"})
+    assert {r["run_id"] for r in resp.json()} == {"live-0", "live-1", "live-2"}
+    assert resp.headers["X-Total-Count"] == "3"
+
+    # substring query on run_id
+    resp = client.get("/api/runs", params={"q": "stop"})
+    assert [r["run_id"] for r in resp.json()] == ["stopped-0"]
+
+    # pagination
+    resp = client.get("/api/runs", params={"limit": 2, "offset": 0})
+    assert [r["run_id"] for r in resp.json()] == ["stopped-0", "live-2"]
+    resp = client.get("/api/runs", params={"limit": 2, "offset": 2})
+    assert [r["run_id"] for r in resp.json()] == ["live-1", "live-0"]
+
+
+def test_runs_unknown_project_query_is_404(settings, tmp_path):
+    client = make_client(settings, tmp_path)
+    login(client)
+    resp = client.get("/api/runs", params={"project": "bogus"})
+    assert resp.status_code == 404
+
+
 def _write_run(tmp_path: Path, *, project: str, run_id: str, state: str) -> Path:
     root_name = "rustle-runs" if project == "rustle" else "tt-runs"
     run_dir = tmp_path / root_name / run_id
@@ -367,7 +415,9 @@ def test_run_overview_includes_performance_and_market_fields(settings, tmp_path)
     [pnl] = body["pnl"]
     assert (pnl["slot"], pnl["realized"], pnl["unrealized"]) == ("s1", 2.0, 0.0)
     [win_rate] = body["win_rates"]
-    assert (win_rate["wins"], win_rate["losses"]) == (1, 0)
+    # A single fill only opens a round trip (order size 1, flat -> flat over
+    # 2 fills) - nothing scored as a win/loss yet.
+    assert (win_rate["wins"], win_rate["losses"]) == (0, 0)
     assert body["fills"] == [{"ts": pnl["ts"], "slot": "s1", "count": 1}]
     # One chart for the real symbol every "s1"-labeled slot trades, sourced
     # from the collector's own tick file - not a per-slot fake "symbol".

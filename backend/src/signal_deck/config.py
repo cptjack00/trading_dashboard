@@ -68,6 +68,17 @@ class Settings:
         self.ticktrader_backtest_cmd = os.environ.get("SIGNAL_DECK_TICKTRADER_BACKTEST_CMD")
         self.ticktrader_live_cmd = os.environ.get("SIGNAL_DECK_TICKTRADER_LIVE_CMD")
 
+        # Optional: the age identity (private key) that opens sealed rustle
+        # trade logs (ADR-0001, `sources/sealed.py`). Unset, sealed runs stay
+        # "encrypted-locked". Set it only on a host that is meant to read the
+        # logs: on the trading box it would undo the point of sealing them.
+        # Fails closed on a path that isn't there rather than silently locking.
+        self.log_identity = _optional_path("SIGNAL_DECK_LOG_IDENTITY")
+        if self.log_identity is not None and not os.access(self.log_identity, os.R_OK):
+            raise ConfigError(
+                f"SIGNAL_DECK_LOG_IDENTITY={self.log_identity} is not a readable file"
+            )
+
 
 def _optional_path(env_var: str) -> Path | None:
     value = os.environ.get(env_var)

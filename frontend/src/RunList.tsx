@@ -17,18 +17,48 @@ export type Run = {
 // via its Overview SSE stream instead, at a much faster cadence than this
 // list needs. `refresh` lets the UI force an immediate rescan on demand.
 const POLL_MS = 60_000
+const PAGE_SIZE = 50
 
-export function useRuns(): { runs: Run[]; refresh: () => void } {
+export type RunFilters = { project?: string; status?: RunStatus | ''; q?: string }
+
+export function useRuns(
+  filters: RunFilters = {},
+  // ponytail: 200 is the backend's own hard cap (`limit` maxes at 200) - a
+  // caller that wants every run un-truncated (e.g. the topstrip totals)
+  // passes that as pageSize instead of building a real "fetch everything"
+  // path; revisit if a single operator's run count ever gets near it.
+  pageSize: number = PAGE_SIZE,
+): {
+  runs: Run[]
+  total: number
+  loadMore: () => void
+  refresh: () => void
+} {
   const [runs, setRuns] = useState<Run[]>([])
+  const [total, setTotal] = useState(0)
+  const [limit, setLimit] = useState(pageSize)
   const [nonce, setNonce] = useState(0)
+  const { project, status, q } = filters
+
+  // A filter change starts back at page one instead of paging through a
+  // stale, differently-scoped result set.
+  useEffect(() => setLimit(pageSize), [project, status, q, pageSize])
 
   useEffect(() => {
     let cancelled = false
     async function load() {
-      const res = await fetch('/api/runs')
+      const params = new URLSearchParams({ limit: String(limit) })
+      if (project) params.set('project', project)
+      if (status) params.set('status', status)
+      if (q) params.set('q', q)
+      const res = await fetch(`/api/runs?${params}`)
       if (!res.ok || cancelled) return
       const data: Run[] = await res.json()
-      if (!cancelled) setRuns(data)
+      const totalHeader = Number(res.headers.get('X-Total-Count'))
+      if (!cancelled) {
+        setRuns(data)
+        setTotal(Number.isFinite(totalHeader) ? totalHeader : data.length)
+      }
     }
     load()
     const poll = setInterval(load, POLL_MS)
@@ -36,9 +66,9 @@ export function useRuns(): { runs: Run[]; refresh: () => void } {
       cancelled = true
       clearInterval(poll)
     }
-  }, [nonce])
+  }, [nonce, limit, project, status, q])
 
-  return { runs, refresh: () => setNonce((n) => n + 1) }
+  return { runs, total, loadMore: () => setLimit((n) => n + pageSize), refresh: () => setNonce((n) => n + 1) }
 }
 
 function formatDuration(seconds: number): string {

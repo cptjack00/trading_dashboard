@@ -234,6 +234,93 @@ def test_discover_ticktrader_runs_finds_manifestless_run_at_real_nesting_depth(t
     assert run.pnl == 2.0
 
 
+def test_find_run_wires_up_manifestless_ticktrader_run_dir_config_toml(tmp_path: Path):
+    # A manifest-less ticktrader session still writes its own `config.toml`
+    # (its traded `symbol`) into the run dir - without wiring it into the
+    # synthesized manifest's `config_path`, the Market tab can never resolve
+    # which `data/{symbol}/tick_data/` file to tail for these runs.
+    from signal_deck.runs import find_run
+
+    root = tmp_path / "tt-runs"
+    run_dir = root / "ticktrader-20260827-084630"
+    run_dir.mkdir(parents=True)
+    (run_dir / "trade_log.csv").write_text("timestamp,type,trade_price\n")
+    (run_dir / "config.toml").write_text('symbol = "41I1G9000"\n')
+
+    found = find_run(None, root, "ticktrader", "ticktrader-20260827-084630")
+
+    assert found is not None
+    _, manifest = found
+    assert manifest["config_path"] == str(run_dir / "config.toml")
+
+
+def test_find_run_guesses_manifestless_rustle_config_path_from_run_dir_name(tmp_path: Path):
+    # A production rustle launch (outside the dashboard) writes no run.json
+    # and drops no config into its own run dir - only a "{run_type}_{config
+    # stem}" mode_config dir name (rustle's real two-level
+    # `<mode>_<config>/<date>/` nesting) pointing back at the cwd's configs/
+    # tree. Without wiring that guess into config_path, the Market tab never
+    # resolves symbols for these runs.
+    from signal_deck.runs import find_run
+
+    root = tmp_path / "rustle-runs"
+    run_dir = root / "live_prod_sectech_414_subset3" / "20260903"
+    run_dir.mkdir(parents=True)
+    (run_dir / "trade_log.jsonl").write_text("")
+
+    cwd = tmp_path / "rustle-cwd"
+    config_path = cwd / "configs" / "prod_sectech_414_subset3.toml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text("")
+
+    found = find_run(root, None, "rustle", "live_prod_sectech_414_subset3__20260903", cwd=cwd)
+
+    assert found is not None
+    _, manifest = found
+    assert manifest["config_path"] == str(config_path)
+
+
+def test_find_run_leaves_manifestless_rustle_config_path_unset_without_match(tmp_path: Path):
+    from signal_deck.runs import find_run
+
+    root = tmp_path / "rustle-runs"
+    run_dir = root / "live_prod_sectech_414_subset3" / "20260903"
+    run_dir.mkdir(parents=True)
+    (run_dir / "trade_log.jsonl").write_text("")
+
+    found = find_run(
+        root, None, "rustle", "live_prod_sectech_414_subset3__20260903", cwd=tmp_path / "rustle-cwd"
+    )
+
+    assert found is not None
+    _, manifest = found
+    assert "config_path" not in manifest
+
+
+def test_discover_ticktrader_runs_manifestless_backtest_dir_is_tagged_backtest(tmp_path: Path):
+    # ticktrader-para's own convention for a manually-run backtest: no
+    # runner.pid (nothing to stop), session dir named `backtest-<strategy>-<date>`.
+    root = tmp_path / "tt-runs"
+    run_dir = root / "backtest-momentum-20260827"
+    run_dir.mkdir(parents=True)
+    (run_dir / "trade_log.csv").write_text(
+        "\n".join(
+            [
+                "timestamp,type,trade_price,trade_side,matched_volume,pnl,unrealized_pnl",
+                "09:00:01.000,TRADE,100.1,BUY,5,2.0,0.0",
+            ]
+        )
+        + "\n"
+    )
+
+    [run] = discover_ticktrader_runs(root)
+
+    assert run.run_id == "backtest-momentum-20260827"
+    assert run.run_type == "backtest"
+    assert run.status == "backtest"
+    assert run.pnl == 2.0
+
+
 def test_discover_rustle_runs_manifestless_run_with_dead_pid_is_unknown(tmp_path: Path):
     root = tmp_path / "rustle-runs"
     run_dir = root / "live_x" / "20260826"

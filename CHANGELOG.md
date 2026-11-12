@@ -4,6 +4,17 @@
 
 ### Added
 
+- Sealed rustle trade logs (`#SIGNAL-DECK-ENC-V1`, ADR-0001) are now decrypted
+  when `SIGNAL_DECK_LOG_IDENTITY` points at the operator's age identity. Such
+  runs show every chart and poll live like plaintext runs. Without the identity,
+  or with the wrong one, they stay "encrypted-locked" as before. Adds the
+  `cryptography` dependency and needs the `age` CLI.
+
+- `GET /api/runs` now takes `project`, `status`, `q` (run id substring) and
+  `limit`/`offset` pagination query params, returning the total match count
+  via an `X-Total-Count` header. The Runs panel gained a search box, status
+  filter, and "Load more" button on top of it.
+
 - Repo scaffold: FastAPI (uvicorn) backend serving a Vite/React frontend as
   one process, with a `hmac`/`secrets`-based shared-secret login issuing a
   signed httpOnly session cookie. Binds only to a configured Tailscale
@@ -274,6 +285,15 @@
 
 ### Fixed
 
+- A non-live run's overview is re-read when its trade log changes instead of
+  being cached forever on first view. A tt-replay launched outside the
+  dashboard has no `runner.pid`, so it reads as `unknown` while it's still
+  writing, and its charts froze wherever the replay was the first time the run
+  was opened.
+- Latency tab marks a rustle p99/p999 as `≥` when it falls past the
+  histogram's last finite bucket. It used to show that bucket's bound (1000ms
+  for `md_latency`) as if it were the real percentile, even when the mean
+  was far above it.
 - `GET /api/runs` no longer 500s when a run's log is encrypted — PnL
   computation now skips parsing (encrypted logs were previously handed
   straight to an adapter's `parse_line`, which expects plaintext). (#5)
@@ -281,6 +301,31 @@
   of once per fill — a multi-fill trade (e.g. an opening fill followed by a
   closing fill) was previously counted as two separate win/loss events
   instead of one.
+- The Market tab showed "No market data yet." for every manifest-less
+  ticktrader run (i.e. anything not launched from the dashboard's New Run
+  flow) — the synthesized manifest for those runs never carried a
+  `config_path`, so the traded `symbol` could never be resolved to look up
+  its `data/{symbol}/tick_data/` file, even though the run's own `config.toml`
+  sits right in its run dir. Now wired up: a manifest-less ticktrader run dir
+  with a `config.toml` next to its `trade_log.csv` gets that as its
+  `config_path`. (The independent collector's `data/` root itself was never
+  hardcoded — it's `SIGNAL_DECK_TICKTRADER_CWD`/`SIGNAL_DECK_RUSTLE_CWD` plus
+  `data/{symbol}/tick_data/`, already correctly set in `.env`.)
+- The Market tab still showed "No market data yet." for two cases the above
+  fix missed: (1) manifest-less rustle runs (rustle drops no config into its
+  own run dir the way ticktrader does) — a production launch's run dir is
+  now matched back to its `configs/{name}.toml` by the `{run_type}_` prefix
+  the launcher names it with; (2) manifest-less multi-symbol ticktrader runs,
+  whose `config.toml` carries its symbols under `[multi_symbol].symbols`
+  rather than the flat `symbol = "..."` a single-symbol run writes.
+- rustle's win rate/trade count was still wrong even after the above: it
+  used the trade log's `position` column as the slot's own flat marker, but
+  that column is `lane.state.position().qty` — the *commingled* position of
+  every slot sharing that symbol's lane — so it almost never actually read 0
+  at a single slot's own round trip, undercounting trades massively (e.g. a
+  slot with 76 fills showed only 1 scored round trip). rustle strategies
+  always trade order size 1 and return to flat after exactly one closing
+  fill, so a round trip is now counted every 2 fills per slot instead.
 - `TickTraderLatencyAdapter` (`sources/ticktrader.py`) no longer resorts and
   re-averages its entire sample history on every incoming line — it now
   inserts into an already-sorted list (`bisect.insort`) and keeps a running
