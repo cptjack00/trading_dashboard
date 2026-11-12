@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import tomllib
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -29,7 +30,7 @@ from pathlib import Path
 from .process_control import is_pid_alive
 from .sources.base import PnL, is_locked
 from .sources.rustle import RustleAdapter
-from .sources.ticktrader import TickTraderTradeLogAdapter
+from .sources.ticktrader import TickTraderOrdersAdapter, TickTraderTradeLogAdapter
 
 MANIFEST_NAME = "run.json"
 PID_FILE_NAME = "runner.pid"
@@ -344,6 +345,59 @@ def _ticktrader_pnl(log_path: Path, run_date: str) -> float:
     return _latest_pnl_total(_pnl_or_locked(log_path, adapter))
 
 
+def _load_toml(path: Path) -> dict:
+    try:
+        return tomllib.loads(path.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def ticktrader_orders_path(run_dir: Path) -> Path | None:
+    """`orders.txt` when `run_dir` is a multi-symbol run, else None. Such a run's
+    PnL, trades and fills must come from there - see `TickTraderOrdersAdapter`."""
+    orders = run_dir / "orders.txt"
+    if orders.is_file() and isinstance(_load_toml(run_dir / "config.toml").get("multi_symbol"), dict):
+        return orders
+    return None
+
+
+def make_ticktrader_orders_adapter(orders_path: Path, manifest: dict) -> TickTraderOrdersAdapter:
+    """Fees from the run's own `config.toml` copy: run-level `fee_per_order`,
+    overridden per slot by `[multi_symbol.slots.config].fee_per_order`."""
+    run_dir = orders_path.parent
+    config = _load_toml(run_dir / "config.toml")
+    slots = config.get("multi_symbol", {}).get("slots", [])
+    slot_fees = {
+        str(slot["slot_id"]): float(slot["config"]["fee_per_order"])
+        for slot in slots
+        if "slot_id" in slot and "fee_per_order" in slot.get("config", {})
+    }
+    return TickTraderOrdersAdapter(
+        orders_path,
+        run_date=ticktrader_run_date(run_dir, manifest),
+        fee_per_contract=float(config.get("fee_per_order", 0.0)),
+        slot_fees=slot_fees,
+        fills_utc=manifest.get("run_type") == "live",
+    )
+
+
+# path -> ((size, mtime_ns), pnl). A finished multi-symbol run's orders.txt is
+# hundreds of MB and /api/runs re-lists every few seconds; re-read it only when
+# it changes. ponytail: unbounded, but holds one float per multi-symbol run.
+_orders_pnl_cache: dict[Path, tuple[tuple[int, int], float]] = {}
+
+
+def _ticktrader_orders_pnl(orders_path: Path, manifest: dict) -> float:
+    st = orders_path.stat()
+    signature = (st.st_size, st.st_mtime_ns)
+    cached = _orders_pnl_cache.get(orders_path)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    pnl = _latest_pnl_total(_pnl_or_locked(orders_path, make_ticktrader_orders_adapter(orders_path, manifest)))
+    _orders_pnl_cache[orders_path] = (signature, pnl)
+    return pnl
+
+
 def discover_ticktrader_runs(root: Path, *, live_pnl: dict[tuple[str, str], float] | None = None) -> list[RunSummary]:
     live_pnl = live_pnl or {}
     pairs = iter_runs(root, "ticktrader")
@@ -356,8 +410,11 @@ def discover_ticktrader_runs(root: Path, *, live_pnl: dict[tuple[str, str], floa
             continue
         run_id = manifest["run_id"]
         cached_pnl = live_pnl.get(("ticktrader", run_id))
+        orders_path = ticktrader_orders_path(run_dir)
         if cached_pnl is not None:
             pnl_total = cached_pnl
+        elif orders_path is not None:
+            pnl_total = _ticktrader_orders_pnl(orders_path, manifest)
         else:
             run_date = ticktrader_run_date(run_dir, manifest)
             pnl_total = _ticktrader_pnl(run_dir / "trade_log.csv", run_date)

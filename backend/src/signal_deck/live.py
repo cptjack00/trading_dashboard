@@ -20,7 +20,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
 
-from .runs import _status, find_run, iter_runs, ticktrader_log_paths, ticktrader_run_date
+from .runs import (
+    _status,
+    find_run,
+    iter_runs,
+    make_ticktrader_orders_adapter,
+    ticktrader_log_paths,
+    ticktrader_orders_path,
+    ticktrader_run_date,
+)
 from .sources.base import (
     EquityPoint,
     Fills,
@@ -55,9 +63,13 @@ def _log_paths(run_dir: Path, project: str) -> list[Path]:
     """Every trade-log file backing this run. Almost always one file; a
     ticktrader multi-strategy launch splits trades across `{main}-{strategy}`
     sibling files instead of the main dir's own (header-only) trade_log.csv -
-    see `runs.ticktrader_log_paths`."""
+    see `runs.ticktrader_log_paths`. A multi-symbol run reads its orders.txt
+    instead, the only log that ties each fill to its slot."""
     if project == "rustle":
         return [run_dir / "trade_log.jsonl"]
+    orders_path = ticktrader_orders_path(run_dir)
+    if orders_path is not None:
+        return [orders_path]
     return ticktrader_log_paths(run_dir)
 
 
@@ -119,6 +131,8 @@ def _make_adapter(log_path: Path, project: str, manifest: dict) -> LogSourceAdap
     if project == "rustle":
         config_path = manifest.get("config_path")
         return RustleAdapter(log_path, config_path=Path(config_path) if config_path else None)
+    if log_path.name == "orders.txt":
+        return make_ticktrader_orders_adapter(log_path, manifest)
     run_date = ticktrader_run_date(log_path.parent, manifest)
     return TickTraderTradeLogAdapter(log_path, symbol=manifest.get("symbol", ""), run_date=run_date)
 

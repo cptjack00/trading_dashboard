@@ -5,6 +5,8 @@ import os
 import time
 from pathlib import Path
 
+import pytest
+
 from signal_deck.runs import discover_all_runs, discover_rustle_runs, discover_ticktrader_runs
 from signal_deck.sources.base import LogSourceAdapter
 
@@ -232,6 +234,31 @@ def test_discover_ticktrader_runs_finds_manifestless_run_at_real_nesting_depth(t
     assert run.run_id == "ticktrader-20260827-084630"
     assert run.status == "unknown"  # no runner.pid at all
     assert run.pnl == 2.0
+
+
+ORDERS_FIXTURE = Path(__file__).parent / "fixtures" / "ticktrader_multi_orders.jsonl"
+
+
+def test_discover_ticktrader_multi_symbol_run_takes_pnl_from_slot_round_trips(tmp_path: Path):
+    # A multi-symbol run's trade_log.csv keys rows by symbol, so its `pnl`
+    # column is one average-cost position per symbol shared by every slot -
+    # wrong whenever slots share a leg. The run's realized PnL must come from
+    # orders.txt's per-slot round trips instead.
+    root = tmp_path / "tt-runs"
+    run_dir = root / "ticktrader-multi-20261112-090445"
+    run_dir.mkdir(parents=True)
+    (run_dir / "config.toml").write_text(
+        'fee_per_order = 0.1\n[multi_symbol]\nstrategy = "s"\nsymbols = ["MAIN", "FA", "FB"]\n'
+    )
+    (run_dir / "trade_log.csv").write_text(
+        "slot_id,timestamp,type,trade_price,trade_side,matched_volume,pnl\n"
+        "MAIN,02:00:02.200,FILL,200.5,BUY,1,9.99\n"  # per-symbol pnl: must be ignored
+    )
+    (run_dir / "orders.txt").write_bytes(ORDERS_FIXTURE.read_bytes())
+
+    [run] = discover_ticktrader_runs(root)
+
+    assert run.pnl == pytest.approx(0.1)
 
 
 def test_find_run_wires_up_manifestless_ticktrader_run_dir_config_toml(tmp_path: Path):

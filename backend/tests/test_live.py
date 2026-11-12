@@ -459,6 +459,33 @@ def test_ticktrader_multi_strategy_run_merges_child_trade_logs(tmp_path: Path):
     assert sum(p.realized for p in overview.pnl) == 7.0
 
 
+def test_ticktrader_multi_symbol_live_run_reports_pnl_and_trades_per_slot(tmp_path: Path):
+    # A multi-symbol run reads orders.txt, not trade_log.csv (whose slot_id
+    # column holds the symbol), so the overview speaks in real slots.
+    root = tmp_path / "tt-runs"
+    run_dir = root / "ticktrader-multi-20261112-090445"
+    _write_manifest(
+        run_dir, run_id="multi", run_type="live", state="live", started_at=1.0, ended_at=None,
+        config_path=str(run_dir / "config.toml"),
+    )
+    (run_dir / "config.toml").write_text(
+        'fee_per_order = 0.1\n[multi_symbol]\nstrategy = "s"\nsymbols = ["MAIN", "FA", "FB"]\n'
+    )
+    (run_dir / "trade_log.csv").write_text("slot_id,timestamp,type,trade_price,trade_side,matched_volume,pnl\n")
+    (run_dir / "orders.txt").write_bytes(
+        (Path(__file__).parent / "fixtures" / "ticktrader_multi_orders.jsonl").read_bytes()
+    )
+
+    manager = LiveIngestionManager(None, root)
+    manager.poll_once()
+
+    overview = manager.get_overview("ticktrader", "multi")
+    assert overview.live_tracked
+    assert {p.slot: round(p.realized, 6) for p in overview.pnl} == {"s_a": 0.1, "s_b": 0.0}
+    assert {t.slot for t in overview.trades} == {"s_a", "s_b"}
+    assert manager.live_pnl_totals()[("ticktrader", "multi")] == pytest.approx(0.1)
+
+
 def test_ticktrader_live_run_uses_symbol_from_manifest(tmp_path: Path):
     root = tmp_path / "tt-runs"
     run_dir = root / "run-2"

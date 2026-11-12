@@ -285,6 +285,18 @@
 
 ### Fixed
 
+- Realized PnL for multi-symbol ticktrader runs (spread_mm, spread_zscore) was
+  wrong, sometimes with the wrong sign. Their `trade_log.csv` keys rows by
+  symbol, so its `pnl` was one average-cost position per symbol shared by
+  every slot trading it; open pairs on a shared leg leaked into "realized".
+  These runs now read `orders.txt` instead: each fill is tied to its slot via
+  the placing intent, and PnL is realized per slot only when it is flat
+  again (fees per contract from the run's `config.toml`). On 2026-11-12,
+  spread_mm_v2 showed +2.10 and now shows -4.45; a spread_zscore run showed
+  -9.88 and now shows +5.34. The same runs now also get per-slot win rates,
+  trades and fills labeled with the real slot, and live fill times in local
+  time (they were 7h early). Applies to past runs too. Not yet for
+  `backtest-multi-*` dirs, which carry no `config.toml`.
 - A non-live run's overview is re-read when its trade log changes instead of
   being cached forever on first view. A tt-replay launched outside the
   dashboard has no `runner.pid`, so it reads as `unknown` while it's still
