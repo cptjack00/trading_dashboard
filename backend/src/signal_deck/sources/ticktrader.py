@@ -228,7 +228,7 @@ class TickTraderOrdersAdapter(LogSourceAdapter):
             self._realized[slot] = self._realized.get(slot, 0.0) + trip
             (self._wins if trip > 0 else self._losses)[slot] += 1
 
-        trade = Trade(ts=ts, symbol=symbol, side=side.lower(), price=price, qty=qty, slot=slot)
+        trade = Trade(ts=ts, symbol=symbol, side=side.lower(), price=price, qty=qty, slot=slot, fee=fee)
         into.trades.append(trade)
         into.fills.append(Fills(ts=ts, slot=slot, count=int(qty)))
         into.pnl.append(PnL(ts=ts, slot=slot, realized=self._realized.get(slot, 0.0)))

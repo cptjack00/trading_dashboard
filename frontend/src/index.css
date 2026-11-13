@@ -766,6 +766,21 @@ select:focus-visible {
   color: var(--ember);
 }
 
+.slot-toggle {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.slot-fills-row > td {
+  padding: 0 0 8px 28px;
+}
+.slot-fills {
+  font-size: 11.5px;
+}
+
 .open-positions {
   margin-top: 20px;
   border: 1px solid var(--amber-soft);

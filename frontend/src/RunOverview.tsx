@@ -26,6 +26,8 @@ type Overview = {
   live_tracked: boolean
   equity: EquityPoint[]
   trades: TradeRow[]
+  // Low enough fill count that the Performance tab lists each slot's fills.
+  slot_fills: boolean
   pnl: PnLPoint[]
   win_rates: WinRatePoint[]
   fills: FillsPoint[]
@@ -262,7 +264,14 @@ export default function RunOverview({
     }
     if (tab === 'performance') {
       return (
-        <RunPerformance pnl={overview.pnl} winRates={overview.win_rates} fills={overview.fills} />
+        <RunPerformance
+          pnl={overview.pnl}
+          winRates={overview.win_rates}
+          fills={overview.fills}
+          project={run.project}
+          runId={run.run_id}
+          slotFills={overview.slot_fills}
+        />
       )
     }
     if (tab === 'market') {

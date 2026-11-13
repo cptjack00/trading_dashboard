@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from .auth import SESSION_COOKIE, create_session_token, verify_session_token
 from .config import Settings
 from .config_discovery import PROJECTS, add_config_root, load_config_roots, scan_configs
-from .live import TRADE_TAPE_LIMIT, LiveIngestionManager
+from .live import SLOT_FILLS_LIMIT, TRADE_TAPE_LIMIT, LiveIngestionManager
 from .process_control import ProcessRegistry, RunNotFoundError
 from .runs import discover_all_runs
 from .sources import sealed
@@ -80,6 +80,8 @@ def _overview_json(overview) -> dict:
         # Full (uncapped) history is retained for the /trades page-through; the
         # first-paint response here still only ever hands back the latest 50.
         "trades": [asdict(t) for t in overview.trades[-TRADE_TAPE_LIMIT:]],
+        # Per-slot fill lists only pay off when a day's fills are few enough to read.
+        "slot_fills": len(overview.trades) <= SLOT_FILLS_LIMIT,
         "pnl": [asdict(p) for p in overview.pnl],
         "win_rates": [asdict(w) for w in overview.win_rates],
         "fills": [asdict(f) for f in overview.fills],
@@ -170,7 +172,7 @@ def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIS
             runs = [r for r in runs if r.status == status]
         if q:
             needle = q.lower()
-            runs = [r for r in runs if needle in r.run_id.lower()]
+            runs = [r for r in runs if needle in r.run_id.lower() or needle in r.name.lower()]
         # Newest first, so pagination pages through most-recent-to-oldest.
         runs.sort(key=lambda r: r.started_at, reverse=True)
         response.headers["X-Total-Count"] = str(len(runs))
@@ -294,10 +296,11 @@ def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIS
 
     @app.get("/api/runs/{project}/{run_id}/trades")
     def run_trades(
-        project: str, run_id: str, request: Request, before: float | None = None, limit: int = 100
+        project: str, run_id: str, request: Request, before: float | None = None, limit: int = 100,
+        slot: str | None = None,
     ) -> list[dict]:
         require_session(request)
-        trades = live_manager.get_trades(project, run_id, before=before, limit=limit)
+        trades = live_manager.get_trades(project, run_id, before=before, limit=limit, slot=slot)
         if trades is None:
             raise HTTPException(status_code=404, detail="run not found")
         return [asdict(t) for t in trades]

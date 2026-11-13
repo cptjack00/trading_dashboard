@@ -60,6 +60,8 @@ def test_orders_adapter_labels_trades_by_slot_and_counts_partial_fills(tmp_path:
         ("MAIN", "sell", 2.0, 200.5),
     ]
     assert sum(f.count for f in result.fills if f.slot == "s_b") == 4
+    # Each fill carries its own fee, fee_per_contract x that fill's qty.
+    assert [t.fee for t in result.trades if t.slot == "s_b"] == pytest.approx([0.1, 0.1, 0.2])
 
 
 def test_orders_adapter_reads_live_fill_timestamps_as_utc(tmp_path: Path):

@@ -779,3 +779,32 @@ def test_stop_run_sends_sigterm_and_appears_stopped_after_reconcile(settings, tm
     finally:
         if is_pid_alive(pid):
             os.kill(pid, signal.SIGKILL)
+
+
+def test_trades_endpoint_filters_by_slot_and_overview_flags_low_fill_runs(settings, tmp_path):
+    run_dir = tmp_path / "rustle-runs" / "run-1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(
+        json.dumps({"run_id": "run-1", "run_type": "live", "state": "live", "started_at": 1.0, "ended_at": None})
+    )
+    rows = [_filled_row_json(slot, f"09:{i:02d}:00.000", float(i)) for i, slot in enumerate(["s1", "s2", "s1"])]
+    (run_dir / "trade_log.jsonl").write_text("\n".join(rows) + "\n")
+    settings.rustle_runs_dir = tmp_path / "rustle-runs"
+    client = make_client(settings, tmp_path)
+    login(client)
+    client.app.state.live_manager.poll_once()
+
+    assert client.get("/api/runs/rustle/run-1/overview").json()["slot_fills"] is True
+    s1 = client.get("/api/runs/rustle/run-1/trades", params={"slot": "s1"}).json()
+    assert [t["slot"] for t in s1] == ["s1", "s1"]
+
+
+def test_overview_turns_off_slot_fills_above_the_limit(settings, tmp_path, monkeypatch):
+    monkeypatch.setattr("signal_deck.app.SLOT_FILLS_LIMIT", 10)
+    _write_run_with_many_trades(tmp_path, count=11)
+    settings.rustle_runs_dir = tmp_path / "rustle-runs"
+    client = make_client(settings, tmp_path)
+    login(client)
+    client.app.state.live_manager.poll_once()
+
+    assert client.get("/api/runs/rustle/run-1/overview").json()["slot_fills"] is False

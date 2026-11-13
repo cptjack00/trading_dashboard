@@ -4,6 +4,13 @@
 
 ### Added
 
+- Performance tab: on runs with at most 1,000 fills in the day (low-fill
+  strategies such as spread_mm_v2 and spread_zscore_v2_midprice_v2), each
+  slot row expands to list that slot's fills for the day: time, symbol, side,
+  qty, price and fee. A live run's open list refreshes as the slot fills.
+  `GET /api/runs/{project}/{run_id}/trades` now takes a `slot` filter, and
+  the overview reports `slot_fills`.
+
 - Sealed rustle trade logs (`#SIGNAL-DECK-ENC-V1`, ADR-0001) are now decrypted
   when `SIGNAL_DECK_LOG_IDENTITY` points at the operator's age identity. Such
   runs show every chart and poll live like plaintext runs. Without the identity,

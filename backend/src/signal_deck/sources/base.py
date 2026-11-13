@@ -32,6 +32,7 @@ class Trade:
     price: float
     qty: float
     slot: str | None = None
+    fee: float | None = None  # None where the log doesn't say
 
 
 @dataclass(frozen=True)

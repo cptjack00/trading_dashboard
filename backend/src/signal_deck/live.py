@@ -49,6 +49,7 @@ from .sources.ticktrader import TickTraderLatencyAdapter, TickTraderTradeLogAdap
 POLL_INTERVAL_SECONDS = 1.0
 EQUITY_BUCKET_SECONDS = 1
 TRADE_TAPE_LIMIT = 50
+SLOT_FILLS_LIMIT = 1000  # runs at or under this many fills a day get per-slot fill lists
 PRICE_HISTORY_LIMIT = 500
 FILLS_HISTORY_LIMIT = 500
 
@@ -602,7 +603,9 @@ class LiveIngestionManager:
             for key, state in self._live.items()
         }
 
-    def get_trades(self, project: str, run_id: str, *, before: float | None, limit: int) -> list[Trade] | None:
+    def get_trades(
+        self, project: str, run_id: str, *, before: float | None, limit: int, slot: str | None = None
+    ) -> list[Trade] | None:
         """Older page of a run's full (uncapped) trade history, for the trade
         tape's scroll-to-load - `/overview` only ever hands back the latest
         `TRADE_TAPE_LIMIT` for first paint."""
@@ -610,6 +613,8 @@ class LiveIngestionManager:
         if overview is None:
             return None
         trades = overview.trades
+        if slot is not None:
+            trades = [t for t in trades if t.slot == slot]
         if before is not None:
             trades = [t for t in trades if t.ts < before]
         return trades[-limit:]
