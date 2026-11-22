@@ -188,13 +188,24 @@ def _market_tick_path(cwd: Path, symbol: str, day: str) -> Path:
     return cwd / "data" / symbol / "tick_data" / f"{day}.txt"
 
 
+_latency_snapshot_cache: dict[Path, tuple[tuple[int, int], dict[str, list[LatencySample]]]] = {}
+
+
 def _rustle_latency_snapshot(run_dir: Path) -> dict[str, list[LatencySample]]:
     """One-shot read of a rustle live/shadow run's full `health_log.jsonl` history -
     live-only, so a backtest run (no such file) always comes back empty."""
     path = _rustle_health_log_path(run_dir)
-    if not path.is_file():
+    try:
+        st = path.stat()
+    except OSError:
         return {}
-    return RustleHealthLogAdapter(path).tail().channel_latency
+    sig = (st.st_size, st.st_mtime_ns)
+    cached = _latency_snapshot_cache.get(path)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    result = RustleHealthLogAdapter(path).tail().channel_latency
+    _latency_snapshot_cache[path] = (sig, result)
+    return result
 
 
 def _ticktrader_latency_snapshot(run_dir: Path) -> dict[str, list[LatencySample]]:
@@ -202,9 +213,18 @@ def _ticktrader_latency_snapshot(run_dir: Path) -> dict[str, list[LatencySample]
     result: dict[str, list[LatencySample]] = {}
     for channel in TICKTRADER_LATENCY_CHANNELS:
         path = _ticktrader_latency_path(run_dir, channel)
-        if not path.is_file():
+        try:
+            st = path.stat()
+        except OSError:
             continue
-        samples = TickTraderLatencyAdapter(path, channel=channel).tail().channel_latency.get(channel, [])
+        sig = (st.st_size, st.st_mtime_ns)
+        cached = _latency_snapshot_cache.get(path)
+        if cached is not None and cached[0] == sig:
+            samples = cached[1].get(channel, [])
+        else:
+            parsed = TickTraderLatencyAdapter(path, channel=channel).tail().channel_latency
+            _latency_snapshot_cache[path] = (sig, parsed)
+            samples = parsed.get(channel, [])
         if samples:
             result[channel] = samples
     return result
@@ -473,7 +493,9 @@ class LiveIngestionManager:
             if not path.is_file():
                 continue
             if adapters is None:
-                points = MarketTickAdapter(path, symbol=symbol, day=day).tail().symbol_prices.get(symbol, [])
+                points = MarketTickAdapter(
+                    path, symbol=symbol, day=day, tail_lines_limit=PRICE_HISTORY_LIMIT
+                ).tail().symbol_prices.get(symbol, [])
             else:
                 adapter = adapters.get(symbol)
                 if adapter is None:
@@ -591,6 +613,16 @@ class LiveIngestionManager:
 
         if status != "live":
             self._completed_cache[key] = (log_paths, _log_signature(log_paths), overview)
+            if log_paths:
+                from .runs import _latest_pnl_total, _log_pnl_cache
+
+                pnl_total = _latest_pnl_total(overview.pnl)
+                if len(log_paths) == 1:
+                    try:
+                        st = log_paths[0].stat()
+                        _log_pnl_cache[log_paths[0]] = ((st.st_size, st.st_mtime_ns), pnl_total)
+                    except OSError:
+                        pass
         return overview
 
     def live_pnl_totals(self) -> dict[RunKey, float]:
