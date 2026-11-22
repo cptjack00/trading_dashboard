@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react'
+import ClaudeCompareControl from './ClaudeCompare'
+import type { PnLReport } from './PnLReports'
 import type { Run } from './RunList'
 import RunPerformance from './RunPerformance'
 import RunMarket from './RunMarket'
 import RunLatency from './RunLatency'
+import TradeTape, { type TradeRow } from './TradeTape'
 import { LineChart, StepChart } from './charts'
 
 type EquityPoint = { ts: number; equity: number }
-type TradeRow = { ts: number; symbol: string; side: string; price: number; qty: number; slot: string | null }
 type PnLPoint = { ts: number; slot: string; realized: number; unrealized: number }
 type WinRatePoint = { ts: number; slot: string; wins: number; losses: number; open: boolean }
 type FillsPoint = { ts: number; slot: string; count: number }
@@ -123,6 +125,91 @@ function bucketEquity(points: EquityPoint[]): EquityPoint[] {
   return [...byBucket.entries()].sort((a, b) => a[0] - b[0]).map(([, p]) => p)
 }
 
+function computeEquityMetrics(points: EquityPoint[]): { peak: number; maxDrawdown: number } {
+  let peak = 0
+  let maxDrawdown = 0
+  for (const p of points) {
+    if (p.equity > peak) peak = p.equity
+    const dd = peak - p.equity
+    if (dd > maxDrawdown) maxDrawdown = dd
+  }
+  return { peak, maxDrawdown }
+}
+
+function OverviewKpiStrip({ overview }: { overview: Overview }) {
+  const realized = overview.pnl.reduce((sum, p) => sum + p.realized, 0)
+  const unrealized = overview.pnl.reduce((sum, p) => sum + p.unrealized, 0)
+  const totalPnl = realized + unrealized
+
+  const wins = overview.win_rates.reduce((sum, w) => sum + w.wins, 0)
+  const losses = overview.win_rates.reduce((sum, w) => sum + w.losses, 0)
+  const closedTrips = wins + losses
+  const winRateStr = closedTrips > 0 ? `${((wins / closedTrips) * 100).toFixed(1)}%` : '—'
+
+  const totalFills = overview.fills.reduce((sum, f) => sum + f.count, 0)
+  const activeSlots = new Set([
+    ...overview.pnl.map((p) => p.slot),
+    ...overview.fills.map((f) => f.slot),
+    ...overview.win_rates.map((w) => w.slot),
+  ]).size
+  const openSlots = overview.win_rates.filter((w) => w.open).length
+  const { peak, maxDrawdown } = computeEquityMetrics(overview.equity)
+
+  return (
+    <div className="kpi-strip">
+      <div className="kpi-card">
+        <span className="eyebrow">Total PnL</span>
+        <span className={`kpi-value ${totalPnl > 0 ? 'pos' : totalPnl < 0 ? 'neg' : ''}`}>
+          {totalPnl >= 0 ? '+' : ''}
+          {totalPnl.toFixed(2)}
+        </span>
+        <span className="kpi-sub">
+          Peak {peak >= 0 ? '+' : ''}
+          {peak.toFixed(2)}
+        </span>
+      </div>
+
+      <div className="kpi-card">
+        <span className="eyebrow">Realized / Unrealized</span>
+        <span className="kpi-value kpi-split">
+          <span className={realized > 0 ? 'pos' : realized < 0 ? 'neg' : ''}>
+            {realized >= 0 ? '+' : ''}
+            {realized.toFixed(2)}
+          </span>
+          <span className="ink-faint"> / </span>
+          <span className={unrealized > 0 ? 'pos' : unrealized < 0 ? 'neg' : 'ink-dim'}>
+            {unrealized >= 0 ? '+' : ''}
+            {unrealized.toFixed(2)}
+          </span>
+        </span>
+        <span className="kpi-sub">{openSlots > 0 ? `${openSlots} open slot${openSlots === 1 ? '' : 's'}` : 'All slots flat'}</span>
+      </div>
+
+      <div className="kpi-card">
+        <span className="eyebrow">Win Rate</span>
+        <span className="kpi-value">{winRateStr}</span>
+        <span className="kpi-sub">
+          {wins}W – {losses}L ({closedTrips} trips)
+        </span>
+      </div>
+
+      <div className="kpi-card">
+        <span className="eyebrow">Max Drawdown</span>
+        <span className={`kpi-value ${maxDrawdown > 0 ? 'neg' : ''}`}>
+          {maxDrawdown > 0 ? `-${maxDrawdown.toFixed(2)}` : '0.00'}
+        </span>
+        <span className="kpi-sub">From peak equity</span>
+      </div>
+
+      <div className="kpi-card">
+        <span className="eyebrow">Total Fills</span>
+        <span className="kpi-value">{totalFills}</span>
+        <span className="kpi-sub">Across {activeSlots} slot{activeSlots === 1 ? '' : 's'}</span>
+      </div>
+    </div>
+  )
+}
+
 function EquityCurve({ points }: { points: EquityPoint[] }) {
   return (
     <LineChart
@@ -179,6 +266,7 @@ function StopButton({ project, runId }: { project: string; runId: string }) {
 export default function RunOverview({
   run,
   onLivePnl,
+  onOpenReport,
 }: {
   run: Run
   // Total pnl (realized+unrealized across all slots), pushed on every SSE
@@ -186,6 +274,7 @@ export default function RunOverview({
   // mirrors live.py's `live_pnl_totals`. `null` on unmount/no-longer-live so
   // the list falls back to its own polled value instead of freezing here.
   onLivePnl?: (pnl: number | null) => void
+  onOpenReport?: (report: PnLReport) => void
 }) {
   const [overview, setOverview] = useState<Overview | null>(null)
   const [tab, setTab] = useState<Tab>('overview')
@@ -277,8 +366,12 @@ export default function RunOverview({
     if (tab === 'market') {
       return <RunMarket symbolPrices={overview.symbol_prices} />
     }
+
+    const totalFills = overview.fills.reduce((sum, f) => sum + f.count, 0)
+
     return (
       <>
+        <OverviewKpiStrip overview={overview} />
         <div className="panel">
           <div className="panel-head">
             <span className="eyebrow">Equity</span>
@@ -299,6 +392,12 @@ export default function RunOverview({
             )}
           </div>
         </div>
+        <TradeTape
+          project={run.project}
+          runId={run.run_id}
+          initialTrades={overview.trades}
+          totalFills={totalFills}
+        />
       </>
     )
   }
@@ -312,11 +411,12 @@ export default function RunOverview({
           <span className={`tag ${run.project}`}>{run.project}</span>
           <span className={`badge ${status}`}>{status.toUpperCase()}</span>
         </div>
-        {status === 'live' && (
-          <div className="action-actions">
-            <StopButton project={run.project} runId={run.run_id} />
-          </div>
-        )}
+        <div className="action-actions">
+          {run.project === 'rustle' && (
+            <ClaudeCompareControl project={run.project} runId={run.run_id} onOpenReport={onOpenReport} />
+          )}
+          {status === 'live' && <StopButton project={run.project} runId={run.run_id} />}
+        </div>
       </div>
 
       <nav className="tabbar">

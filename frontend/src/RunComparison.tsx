@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { PnLReport } from './PnLReports'
 import type { Run } from './RunList'
 import { BarChart, LineChart } from './charts'
 
@@ -39,8 +40,42 @@ function slotsOf(overview: Overview): string[] {
   return [...new Set([...overview.pnl, ...overview.fills].map((r) => r.slot))].sort()
 }
 
-export default function RunComparison({ runs, onBack }: { runs: Run[]; onBack: () => void }) {
+export default function RunComparison({
+  runs,
+  onBack,
+  onOpenReport,
+}: {
+  runs: Run[]
+  onBack: () => void
+  onOpenReport?: (report: PnLReport) => void
+}) {
   const [overviews, setOverviews] = useState<(Overview | null)[]>(runs.map(() => null))
+  const [buildingJoined, setBuildingJoined] = useState(false)
+  const [joinError, setJoinError] = useState<string | null>(null)
+
+  const rustleRuns = runs.filter((r) => r.project === 'rustle')
+
+  async function handleJoinAndBuildReport() {
+    if (rustleRuns.length === 0) return
+    setBuildingJoined(true)
+    setJoinError(null)
+    const res = await fetch('/api/pnl-reports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        run_ids: rustleRuns.map((r) => r.run_id),
+        window: 'auto',
+      }),
+    })
+    setBuildingJoined(false)
+    if (res.ok) {
+      const report: PnLReport = await res.json()
+      onOpenReport?.(report)
+    } else {
+      const body = await res.json().catch(() => null)
+      setJoinError(body?.detail ?? 'Could not build joined Live vs Backtest report')
+    }
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -106,6 +141,28 @@ export default function RunComparison({ runs, onBack }: { runs: Run[]; onBack: (
           </span>
         ))}
       </div>
+
+      {rustleRuns.length > 0 && (
+        <div className="compare-claude-row">
+          <button
+            className="action-btn claude-btn go"
+            disabled={buildingJoined}
+            onClick={handleJoinAndBuildReport}
+            title="Stitch selected rustle runs across their time windows and compare against their respective backtests"
+          >
+            {buildingJoined
+              ? 'Building joined report…'
+              : rustleRuns.length > 1
+                ? `Join ${rustleRuns.length} Live Windows vs Backtests Report`
+                : 'Build Live vs Backtest Report'}
+          </button>
+          {joinError && (
+            <span role="alert" className="claude-error">
+              {joinError}
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="panel">
         <div className="tape-wrap">

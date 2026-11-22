@@ -21,7 +21,7 @@ export type Run = {
 const POLL_MS = 60_000
 const PAGE_SIZE = 50
 
-export type RunFilters = { project?: string; status?: RunStatus | ''; q?: string }
+export type RunFilters = { project?: string; status?: RunStatus | ''; q?: string; date?: string }
 
 export function useRuns(
   filters: RunFilters = {},
@@ -40,11 +40,11 @@ export function useRuns(
   const [total, setTotal] = useState(0)
   const [limit, setLimit] = useState(pageSize)
   const [nonce, setNonce] = useState(0)
-  const { project, status, q } = filters
+  const { project, status, q, date } = filters
 
   // A filter change starts back at page one instead of paging through a
   // stale, differently-scoped result set.
-  useEffect(() => setLimit(pageSize), [project, status, q, pageSize])
+  useEffect(() => setLimit(pageSize), [project, status, q, date, pageSize])
 
   useEffect(() => {
     let cancelled = false
@@ -53,6 +53,7 @@ export function useRuns(
       if (project) params.set('project', project)
       if (status) params.set('status', status)
       if (q) params.set('q', q)
+      if (date) params.set('date', date)
       const res = await fetch(`/api/runs?${params}`)
       if (!res.ok || cancelled) return
       const data: Run[] = await res.json()
@@ -68,7 +69,7 @@ export function useRuns(
       cancelled = true
       clearInterval(poll)
     }
-  }, [nonce, limit, project, status, q])
+  }, [nonce, limit, project, status, q, date])
 
   return { runs, total, loadMore: () => setLimit((n) => n + pageSize), refresh: () => setNonce((n) => n + 1) }
 }
