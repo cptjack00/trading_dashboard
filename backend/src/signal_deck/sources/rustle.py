@@ -70,52 +70,88 @@ class RustleAdapter(LogSourceAdapter):
         self._slot_wins: dict[str, int] = {}
         self._slot_losses: dict[str, int] = {}
         self._slot_fill_count: dict[str, int] = {}
+        # Day-PnL marks (rows from a rustle build that logs them): each carried
+        # slot's OPEN_MARK baseline, whether it is flat, and its close MARKs.
+        self._open_unrealized: dict[str, float] = {}
+        self._flat: dict[str, bool] = {}
+        self._marks: dict[str, dict[str, float]] = {}
+        self._last_ts = float("-inf")
 
     def _epoch(self, timestamp: str) -> float:
         dt = datetime.strptime(f"{self._run_date} {timestamp}", "%Y%m%d %H:%M:%S.%f")
         return dt.timestamp()
+
+    def _unrealized(self, slot: str) -> float:
+        """Slot open-position PnL relative to its day baseline, so realized +
+        this is day PnL. Exact once the close MARKs land, or while the slot is
+        flat (nothing open: 0 − baseline). Mid-position before close there is no
+        mark, so it reads 0. ponytail: no intraday marks, add MARK rows on a
+        timer in rustle if the live intraday curve needs them."""
+        baseline = self._open_unrealized.get(slot, 0.0)
+        if slot in self._marks:
+            return sum(self._marks[slot].values()) - baseline
+        return -baseline if self._flat.get(slot, False) else 0.0
 
     def parse_line(self, line: bytes, into: ParsedLog) -> None:
         text = line.strip()
         if not text:
             return
         row: dict[str, Any] = json.loads(text)
-        if row.get("action") != "FILLED":
+        action = row.get("action")
+        if action not in ("FILLED", "MARK", "OPEN_MARK"):
             return
 
         slot: str = row["slot_id"]
-        ts = self._epoch(row["timestamp"])
-        symbol: str = self._slot_symbols.get(slot, slot)
+        # Rows are in engine order, but a multi-leg slot's reports can carry
+        # slightly earlier exchange stamps than the row before them. Clamp so a
+        # later ts-sort (live.py) can't reorder a slot's running pnl.
+        ts = self._last_ts = max(self._epoch(row["timestamp"]), self._last_ts)
+        realized = row["pnl"]
+        self._slot_realized[slot] = realized
 
+        if action == "OPEN_MARK":
+            self._open_unrealized[slot] = row.get("unrealized") or 0.0
+            self._flat[slot] = False
+            return
+        if action == "MARK":
+            if row.get("unrealized") is not None:
+                self._marks.setdefault(slot, {})[row["symbol"]] = row["unrealized"]
+            into.pnl.append(PnL(ts=ts, slot=slot, realized=realized, unrealized=self._unrealized(slot)))
+            into.equity.append(EquityPoint(ts=ts, equity=self._equity()))
+            return
+
+        symbol: str = row.get("symbol") or self._slot_symbols.get(slot, slot)
         trade = Trade(ts=ts, symbol=symbol, side=row["trade_side"].lower(), price=row["trade_price"], qty=row["matched_volume"], slot=slot)
         into.trades.append(trade)
         into.add_price(symbol, PricePoint(ts=ts, price=row["trade_price"], trade=trade))
 
-        realized = row["pnl"]
-        self._slot_realized[slot] = realized
-        into.pnl.append(PnL(ts=ts, slot=slot, realized=realized, unrealized=0.0))
-        into.equity.append(EquityPoint(ts=ts, equity=sum(self._slot_realized.values())))
+        if "outcome" in row:
+            # The engine scores a round trip on exactly the fill that leaves the
+            # slot flat across all its legs, so `outcome` doubles as the flat flag.
+            self._flat[slot] = row["outcome"] is not None
+        into.pnl.append(PnL(ts=ts, slot=slot, realized=realized, unrealized=self._unrealized(slot)))
+        into.equity.append(EquityPoint(ts=ts, equity=self._equity()))
 
-        # A win/loss is scored once per round trip (flat -> flat), not per fill:
-        # an opening fill just moves the slot into a position, it doesn't realize
-        # a trade outcome on its own. `row["position"]` is *not* this slot's own
-        # flat marker - it's `lane.state.position().qty`, the commingled position
-        # of every slot sharing that symbol's lane (engine.rs `build_log_row`), so
-        # it almost never reads 0 at a single slot's own round trip. This
-        # strategy's order size is always 1 and every opening fill is followed by
-        # exactly one closing fill back to flat, so a round trip completes every
-        # 2 fills instead.
-        fill_count = self._slot_fill_count.get(slot, 0) + 1
-        self._slot_fill_count[slot] = fill_count
-        is_flat = fill_count % 2 == 0
-        if is_flat:
-            open_realized = self._slot_open_realized.get(slot, 0.0)
-            delta = realized - open_realized
-            if delta > 0:
+        if "outcome" in row:
+            is_flat = self._flat[slot]
+            if row["outcome"] == "win":
                 self._slot_wins[slot] = self._slot_wins.get(slot, 0) + 1
-            elif delta < 0:
+            elif row["outcome"] == "loss":
                 self._slot_losses[slot] = self._slot_losses.get(slot, 0) + 1
-            self._slot_open_realized[slot] = realized
+        else:
+            # Older logs have no outcome column. `row["position"]` is the whole
+            # lane's (every slot on that symbol), not this slot's, so assume the
+            # size-1 single-leg strategies of that era: a round trip every 2 fills.
+            fill_count = self._slot_fill_count.get(slot, 0) + 1
+            self._slot_fill_count[slot] = fill_count
+            is_flat = fill_count % 2 == 0
+            if is_flat:
+                delta = realized - self._slot_open_realized.get(slot, 0.0)
+                if delta > 0:
+                    self._slot_wins[slot] = self._slot_wins.get(slot, 0) + 1
+                elif delta < 0:
+                    self._slot_losses[slot] = self._slot_losses.get(slot, 0) + 1
+                self._slot_open_realized[slot] = realized
         into.win_rates.append(
             WinRate(
                 ts=ts, slot=slot,
@@ -125,6 +161,9 @@ class RustleAdapter(LogSourceAdapter):
         )
 
         into.fills.append(Fills(ts=ts, slot=slot, count=1))
+
+    def _equity(self) -> float:
+        return sum(r + self._unrealized(s) for s, r in self._slot_realized.items())
 
 
 @dataclass(frozen=True)

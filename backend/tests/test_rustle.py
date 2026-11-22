@@ -236,3 +236,38 @@ def test_health_log_percentile_past_last_bucket_is_flagged_capped(tmp_path: Path
     assert sample.mean == 19000.0
     assert sample.p99 == 1000.0 and sample.p99_capped
     assert sample.p999 == 1000.0 and sample.p999_capped
+
+
+def _row(slot, ts, action, pnl, **extra):
+    base = {"slot_id": slot, "timestamp": ts, "type": "CONTROL", "best_bid": None, "best_ask": None,
+            "spread": None, "trade_price": None, "trade_side": None, "matched_volume": 0,
+            "position": 0, "action": action, "pnl": pnl, "symbol": "", "slot_qty": 0,
+            "unrealized": None, "outcome": None}
+    return json.dumps(base | extra)
+
+
+def test_marked_log_reports_day_pnl_and_engine_outcomes(tmp_path: Path):
+    fill = {"trade_price": 100.0, "trade_side": "SELL", "matched_volume": 1}
+    path = tmp_path / "trade_log.jsonl"
+    path.write_text("\n".join([
+        # `a` carried two legs in, worth +4 at yesterday's close.
+        _row("a", "00:00:00.000", "OPEN_MARK", 0.0, unrealized=4.0),
+        _row("a", "09:00:01.000", "FILLED", 6.0, symbol="X", **fill),
+        # Second leg closes the slot; its exchange stamp is earlier than the row before.
+        _row("a", "09:00:00.900", "FILLED", 7.0, symbol="Y", outcome="win", **fill),
+        # `b` starts flat, opens, and is still open at close.
+        _row("b", "09:01:00.000", "FILLED", -0.1, symbol="X", slot_qty=-1, **fill),
+        _row("b", "14:45:00.000", "MARK", -0.1, symbol="X", slot_qty=-1, unrealized=2.0),
+    ]) + "\n")
+    result = RustleAdapter(path, config_path=CONFIG).tail()
+
+    # Realized carries yesterday's +4 into today's +7, so day PnL is 7 − 4 = 3 for `a`;
+    # `b` is −0.1 realized + 2 open = 1.9.
+    assert result.equity[-1].equity == 4.9
+    assert [t.symbol for t in result.trades] == ["X", "Y", "X"]
+    ts = [p.ts for p in result.pnl]
+    assert ts == sorted(ts)
+    a = [w for w in result.win_rates if w.slot == "a"]
+    assert [(w.wins, w.losses, w.open) for w in a] == [(0, 0, True), (1, 0, False)]
+    b = [w for w in result.win_rates if w.slot == "b"]
+    assert [(w.wins, w.open) for w in b] == [(0, True)]
