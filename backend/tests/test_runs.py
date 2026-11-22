@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import os
 import time
+from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -261,6 +263,30 @@ def test_discover_ticktrader_multi_symbol_run_takes_pnl_from_slot_round_trips(tm
     assert run.pnl == pytest.approx(0.1)
 
 
+def test_live_multi_symbol_session_realizes_trip_carried_overnight(tmp_path: Path):
+    # A live restart opens a fresh session dir but keeps yesterday's position.
+    # Today's closing fills must realize against the carried legs' cost basis
+    # (from the strategy's own restore line), not read as a new trip that never
+    # goes flat (PnL stuck at 0).
+    from signal_deck.runs import make_ticktrader_orders_adapter
+
+    run_dir = tmp_path / "ticktrader-multi-20261112-090000"
+    run_dir.mkdir()
+    (run_dir / "config.toml").write_text('fee_per_order = 0.1\n[multi_symbol]\nstrategy = "s"\n')
+    (run_dir / "live.log").write_text(
+        "2026-11-12 09:00:00,000 - INFO - ticktrader.memory.runtime: restored multi-symbol slot runtime"
+        " checkpoint slot_id=s_a position=None pending_workflow=None mid_history_points=0 dbg=None"
+        " reports=FA:1,MAIN:1 carry_positions=FA:BUY:1.0@100.0,MAIN:SELL:1.0@200.0 open_orders=None\n"
+    )
+    closes = ORDERS_FIXTURE.read_text().splitlines(keepends=True)[14:]  # s_a's exit + hedge
+    (run_dir / "orders.txt").write_text("".join(closes))
+
+    pnl = make_ticktrader_orders_adapter(run_dir / "orders.txt", {"run_type": "live"}).tail().pnl
+
+    assert pnl[-1].slot == "s_a"
+    assert pnl[-1].realized == pytest.approx(0.5 - 2 * 0.1)  # entry fees were paid yesterday
+
+
 def test_find_run_wires_up_manifestless_ticktrader_run_dir_config_toml(tmp_path: Path):
     # A manifest-less ticktrader session still writes its own `config.toml`
     # (its traded `symbol`) into the run dir - without wiring it into the
@@ -462,3 +488,42 @@ def test_find_run_locates_manifestless_run(tmp_path: Path):
     found_dir, manifest = found
     assert found_dir == run_dir
     assert manifest["run_id"] == "live_x__20260826"
+
+
+def test_run_names_come_from_config_and_folder_date_not_folder_path(tmp_path: Path):
+    started = datetime(2026, 11, 9, 11, 46).timestamp()
+    rustle_root = tmp_path / "rustle-runs"
+    # live: <mode>_<config>/<date>/ - mode prefix dropped, ctime supplies HH:MM on the same day
+    live = rustle_root / "live_wall_v1_test4" / "20261109"
+    # backtest sweep: dir created days after the traded date, so no time
+    sweep = rustle_root / "wall_v1_B2" / "20261027"
+    for run_dir in (live, sweep):
+        run_dir.mkdir(parents=True)
+        (run_dir / "trade_log.jsonl").write_text("")
+        (run_dir / "runner.pid").write_text(str(os.getpid()))
+    tt_root = tmp_path / "tt-runs"
+    session = tt_root / "ticktrader-multi-20261112-090118"
+    session.mkdir(parents=True)
+    (session / "trade_log.csv").write_text("timestamp,type\n")
+    (session / "config_metadata.json").write_text(json.dumps({"source_path": "/x/prod_config/spread_mm_v2.toml"}))
+    launched = tt_root / "backtest-0123456789"
+    _write_manifest(launched, run_id="backtest-0123456789", run_type="backtest", state="stopped",
+                    started_at=started, config_path="/x/configs/trend_close_1h.toml")
+    (launched / "trade_log.csv").write_text("timestamp,type\n")
+    twin = tt_root / "backtest-abcdef0123"
+    _write_manifest(twin, run_id="backtest-abcdef0123", run_type="backtest", state="stopped",
+                    started_at=started + 30, config_path="/y/trend_close_1h.toml")
+    (twin / "trade_log.csv").write_text("timestamp,type\n")
+    for path in (live, sweep, session):
+        os.utime(path, (started, started))
+
+    with patch("signal_deck.runs._run_started_at", return_value=started):
+        names = {r.run_id: r.name for r in discover_all_runs(rustle_root, tt_root)}
+
+    assert names == {
+        "live_wall_v1_test4__20261109": "wall_v1_test4 · 1109-1146",
+        "wall_v1_B2__20261027": "wall_v1_B2 · 1027",
+        "ticktrader-multi-20261112-090118": "spread_mm_v2 · 1112-0901",
+        "backtest-0123456789": "trend_close_1h · 1109-1146",
+        "backtest-abcdef0123": "trend_close_1h · 1109-1146 #2",
+    }

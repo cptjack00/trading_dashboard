@@ -292,6 +292,14 @@
 
 ### Fixed
 
+- A live multi-symbol run (spread_mm_v2, spread_zscore_v2_midprice_v2) now
+  books PnL on positions carried over from an earlier session. Each restart
+  opens a fresh session dir, so a trip opened yesterday and closed today used to
+  look like a new position that never went flat, and its PnL never showed up.
+  Each slot's carried legs, cost basis and resting orders now come from the
+  strategy's own checkpoint-restore lines in `live.log`. Carried legs' entry
+  fees were paid in the earlier session, so they aren't charged again.
+
 - Realized PnL for multi-symbol ticktrader runs (spread_mm, spread_zscore) was
   wrong, sometimes with the wrong sign. Their `trade_log.csv` keys rows by
   symbol, so its `pnl` was one average-cost position per symbol shared by

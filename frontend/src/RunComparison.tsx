@@ -62,7 +62,7 @@ export default function RunComparison({ runs, onBack }: { runs: Run[]; onBack: (
   const equitySeries = runs.map((run, i) => {
     const points = overviews[i]?.equity ?? []
     return {
-      label: `${run.project}/${run.run_id}`,
+      label: `${run.project}/${run.name}`,
       color: RUN_COLORS[i % RUN_COLORS.length],
       points: points.map((p, idx) => ({ x: points.length > 1 ? idx / (points.length - 1) : 0, y: p.equity })),
     }
@@ -81,7 +81,7 @@ export default function RunComparison({ runs, onBack }: { runs: Run[]; onBack: (
 
   function seriesFor(pick: (overview: Overview, slot: string) => number) {
     return runs.map((run, i) => ({
-      label: `${run.project}/${run.run_id}`,
+      label: `${run.project}/${run.name}`,
       color: RUN_COLORS[i % RUN_COLORS.length],
       values: perRunSlots[i].map((slot) => pick(overviews[i]!, slot)),
     }))
@@ -102,7 +102,7 @@ export default function RunComparison({ runs, onBack }: { runs: Run[]; onBack: (
         {runs.map((run, i) => (
           <span className="compare-chip" key={runKey(run)}>
             <i style={{ background: RUN_COLORS[i % RUN_COLORS.length] }} />
-            {run.project}/{run.run_id}
+            {run.project}/{run.name}
           </span>
         ))}
       </div>
@@ -127,7 +127,7 @@ export default function RunComparison({ runs, onBack }: { runs: Run[]; onBack: (
                 return (
                   <tr key={runKey(run)}>
                     <td>
-                      {run.project} / {run.run_id}
+                      {run.project} / {run.name}
                     </td>
                     <td className={t && t.pnl >= 0 ? 'pos' : 'neg'}>{t ? t.pnl.toFixed(2) : '…'}</td>
                     <td>{t ? t.fills : '…'}</td>

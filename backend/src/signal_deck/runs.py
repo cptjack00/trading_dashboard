@@ -23,7 +23,7 @@ import json
 import re
 import time
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -46,6 +46,9 @@ class RunSummary:
     started_at: float
     ended_at: float | None
     pnl: float
+    # Display label, `<config> · MMDD-HHMM` (see `run_name`); `run_id` stays the
+    # stable key for URLs/streams.
+    name: str = ""
 
 
 def _status(*, run_type: str, state: str) -> str:
@@ -252,6 +255,71 @@ def iter_runs(root: Path, project: str, *, cwd: Path | None = None) -> list[tupl
     return pairs
 
 
+_MODE_PREFIX_RE = re.compile(r"^(live|backtest)_")
+_TICKTRADER_NOISE_RE = re.compile(r"^(ticktrader|backtest)-|(^|-)multi(-|$)|-?\d{6,8}")
+
+
+def _config_label(run_dir: Path, root: Path, manifest: dict, project: str) -> str:
+    """What was run: the launch config's stem when the manifest names one,
+    else whatever each project's folder convention encodes - rustle's
+    `<mode>_<config>/<date>/` parent dir, ticktrader's `config_metadata.json`
+    source config, its config.toml strategy, or its `backtest-<strategy>-<date>`
+    dir name. Empty when nothing matches."""
+    config_path = manifest.get("config_path")
+    if config_path and not (project == "ticktrader" and Path(config_path).parent == run_dir):
+        return Path(config_path).stem
+    if project == "rustle":
+        folder = run_dir.parent if run_dir.parent != root else run_dir
+        return _MODE_PREFIX_RE.sub("", folder.name)
+    try:
+        source = json.loads((run_dir / "config_metadata.json").read_text()).get("source_path")
+    except (OSError, ValueError, AttributeError):
+        source = None
+    if isinstance(source, str) and source:
+        return Path(source).stem
+    config = _load_toml(run_dir / "config.toml")
+    strategy = config.get("multi_symbol", {}).get("strategy") or config.get("strategy")
+    if isinstance(strategy, str) and strategy:
+        return strategy
+    return _TICKTRADER_NOISE_RE.sub("", run_dir.name).strip("-_")
+
+
+_FOLDER_WHEN_RE = re.compile(r"(\d{8})(?:-(\d{4})\d{2})?")
+
+
+def _run_when(run_dir: Path, manifest: dict) -> str:
+    """`MMDD-HHMM`. A manifest-less run's `started_at` is only the dir's ctime
+    (a backtest sweep's `<config>/20261027/` is created long after that trading
+    day), so its folder's own date - and `-HHMMSS`, when ticktrader encodes
+    one - wins; ctime only supplies the time when it falls on that same day,
+    otherwise the time is left off."""
+    started = datetime.fromtimestamp(manifest["started_at"])
+    match = None if (run_dir / MANIFEST_NAME).is_file() else _FOLDER_WHEN_RE.search(run_dir.name)
+    if match is None:
+        return started.strftime("%m%d-%H%M")
+    day, hhmm = match.groups()
+    if hhmm is None and started.strftime("%Y%m%d") == day:
+        hhmm = started.strftime("%H%M")
+    return f"{day[4:]}-{hhmm}" if hhmm else day[4:]
+
+
+def run_name(run_dir: Path, root: Path, manifest: dict, project: str) -> str:
+    """`<config> · MMDD-HHMM`, falling back to the run_id for the config part."""
+    label = _config_label(run_dir, root, manifest, project) or manifest["run_id"]
+    return f"{label} · {_run_when(run_dir, manifest)}"
+
+
+def _dedupe_names(runs: list[RunSummary]) -> list[RunSummary]:
+    """Same config started in the same minute: oldest keeps the bare name,
+    later ones get `#2`, `#3`, ..."""
+    seen: dict[str, int] = {}
+    out = []
+    for run in sorted(runs, key=lambda r: (r.started_at, r.project, r.run_id)):
+        seen[run.name] = seen.get(run.name, 0) + 1
+        out.append(run if seen[run.name] == 1 else replace(run, name=f"{run.name} #{seen[run.name]}"))
+    return out
+
+
 def _pnl_or_locked(log_path: Path, adapter) -> list[PnL]:
     # An encrypted log with no key configured is never fed to an adapter -
     # `parse_line` expects plaintext and would raise on raw ciphertext bytes.
@@ -282,6 +350,7 @@ def discover_rustle_runs(root: Path, *, live_pnl: dict[tuple[str, str], float] |
                 started_at=manifest["started_at"],
                 ended_at=manifest.get("ended_at"),
                 pnl=pnl_total,
+                name=run_name(run_dir, root, manifest, "rustle"),
             )
         )
     return summaries
@@ -378,7 +447,41 @@ def make_ticktrader_orders_adapter(orders_path: Path, manifest: dict) -> TickTra
         fee_per_contract=float(config.get("fee_per_order", 0.0)),
         slot_fees=slot_fees,
         fills_utc=manifest.get("run_type") == "live",
+        carry=ticktrader_carry(run_dir / "live.log") if manifest.get("run_type") == "live" else None,
     )
+
+
+_RESTORED_SLOT_RE = re.compile(
+    r"restored multi-symbol slot runtime checkpoint slot_id=(\S+) .*?carry_positions=(\S+) open_orders=(\S+)"
+)
+_CARRY_LEG_RE = re.compile(r"([^:,]+):(BUY|SELL):([\d.]+)@([\d.]+)")
+
+
+def ticktrader_carry(live_log: Path) -> dict | None:
+    """What each slot carried into this live session, from the strategy's own
+    checkpoint-restore lines at the top of `live.log`: open legs
+    (`carry_positions=SYM:SIDE:QTY@AVG,...`), their cash at avg cost, and the
+    still-resting order ids (`open_orders=SYM:ID:STATUS:...,ID:...;SYM:...`).
+    ponytail: carried legs' entry fees were paid last session, so a carried
+    trip realizes without them; reads only the first 2000 lines."""
+    carry: dict = {"pos": {}, "cash": {}, "owner": {}}
+    try:
+        with live_log.open(errors="replace") as f:
+            for _, line in zip(range(2000), f):
+                match = _RESTORED_SLOT_RE.search(line)
+                if match is None:
+                    continue
+                slot, legs, orders = match.groups()
+                for sym, side, qty, px in _CARRY_LEG_RE.findall(legs):
+                    signed = float(qty) if side == "BUY" else -float(qty)
+                    carry["pos"].setdefault(slot, {})[sym] = signed
+                    carry["cash"][slot] = carry["cash"].get(slot, 0.0) - signed * float(px)
+                for group in orders.split(";") if orders != "None" else []:
+                    for item in group.split(":", 1)[-1].split(","):
+                        carry["owner"][item.split(":", 1)[0]] = slot
+    except OSError:
+        return None
+    return carry if carry["pos"] or carry["owner"] else None
 
 
 # path -> ((size, mtime_ns), pnl). A finished multi-symbol run's orders.txt is
@@ -429,6 +532,7 @@ def discover_ticktrader_runs(root: Path, *, live_pnl: dict[tuple[str, str], floa
                 started_at=manifest["started_at"],
                 ended_at=manifest.get("ended_at"),
                 pnl=pnl_total,
+                name=run_name(run_dir, root, manifest, "ticktrader"),
             )
         )
     return summaries
@@ -445,7 +549,7 @@ def discover_all_runs(
         runs.extend(discover_rustle_runs(rustle_root, live_pnl=live_pnl))
     if ticktrader_root is not None:
         runs.extend(discover_ticktrader_runs(ticktrader_root, live_pnl=live_pnl))
-    return runs
+    return _dedupe_names(runs)
 
 
 def find_run(

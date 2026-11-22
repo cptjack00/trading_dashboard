@@ -150,6 +150,11 @@ class TickTraderOrdersAdapter(LogSourceAdapter):
     the *incremental* qty and its own avg price (partials included). Live fill
     reports come off the broker stream stamped with utcnow(); everything else,
     and every backtest line, is local time - hence `fills_utc`.
+
+    A live restart opens a fresh session dir but keeps its open positions;
+    `carry` (see `runs.ticktrader_carry`) seeds each slot's carried legs, their
+    cost basis and its still-resting order ids, so a carried trip realizes here
+    instead of looking like a new position that never goes flat.
     """
 
     def __init__(
@@ -160,6 +165,7 @@ class TickTraderOrdersAdapter(LogSourceAdapter):
         fee_per_contract: float = 0.0,
         slot_fees: dict[str, float] | None = None,
         fills_utc: bool = False,
+        carry: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(path, **kwargs)
@@ -175,6 +181,10 @@ class TickTraderOrdersAdapter(LogSourceAdapter):
         self._realized: dict[str, float] = {}
         self._wins: Counter[str] = Counter()
         self._losses: Counter[str] = Counter()
+        if carry:
+            self._owner.update(carry["owner"])
+            self._pos.update({slot: dict(legs) for slot, legs in carry["pos"].items()})
+            self._cash.update(carry["cash"])
 
     def _epoch(self, timestamp: str, *, utc: bool) -> float:
         fmt = "%Y%m%d %H:%M:%S.%f" if "." in timestamp else "%Y%m%d %H:%M:%S"

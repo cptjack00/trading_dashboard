@@ -4,6 +4,8 @@ export type RunStatus = 'live' | 'stopped' | 'crashed' | 'backtest' | 'unknown'
 
 export type Run = {
   run_id: string
+  // Display label, `<config> · MMDD-HHMM`; run_id stays the API key.
+  name: string
   project: string
   run_type: string
   status: RunStatus
@@ -119,7 +121,7 @@ function RunTicket({
       )}
       <span className={`ticket-status ${run.status}`} aria-hidden="true" />
       <span className="ticket-main">
-        <span className="ticket-name">{run.run_id}</span>
+        <span className="ticket-name" title={run.run_id}>{run.name}</span>
         <span className="ticket-meta">
           <span className={`chip chip-project ${run.project}`}>{run.project}</span>
           <span className={`chip chip-status ${run.status}`}>{run.status}</span>
