@@ -4,6 +4,95 @@
 
 ### Added
 
+- Resizable sidebar rail (`frontend/src/App.tsx`, `frontend/src/index.css`):
+  added a vertical drag handle on the right edge of the left rail (`240px` to
+  `720px`, persisted in `localStorage` under `signal_deck_rail_width`, with
+  double-click to reset to default `340px`).
+
+### Changed
+
+- Faster run discovery, overview loading, and latency/market log parsing:
+  - `TickTraderLatencyAdapter` (`backend/src/signal_deck/sources/ticktrader.py`):
+    replaced per-line `bisect.insort` into a contiguous Python list ($O(N^2)$
+    across hundreds of thousands of `data_latency.jsonl` / `api_latency.jsonl`
+    events) and per-line `json.loads` / `datetime.fromisoformat` with dual
+    min-heaps tracking exact order-statistic `p99` and `p999` in $O(\log k)$
+    time, fast byte-regex extraction with cached hour-prefix ISO timestamp
+    arithmetic, and 1-second time bucketing (`LATENCY_BUCKET_SECONDS = 1`) so
+    emitted latency series and JSON payloads stay compact.
+  - `RustleHealthLogAdapter` (`backend/src/signal_deck/sources/rustle.py`):
+    skips empty heartbeat lines before `json.loads`, caches histogram `le`
+    bucket bounds once per channel, operates on plain integer count arrays, and
+    uses `bisect_left` for quantile interpolation.
+  - `RustleAdapter` (`backend/src/signal_deck/sources/rustle.py`): pre-filters
+    raw lines for `"FILLED"`, `"MARK"`, and `"OPEN_MARK"` before calling
+    `json.loads` (skipping the ~99.9% `OPEN`/`REPLACED`/`CANCELLED` lines on
+    200+ MB logs, ~6× faster) and replaces per-line `datetime.strptime` with
+    precomputed midnight epoch + `HH:MM:SS.mmm` slice arithmetic.
+  - `MarketTickAdapter` (`backend/src/signal_deck/sources/market_data.py`,
+    `backend/src/signal_deck/live.py`): one-shot snapshot reads now seek near
+    the end of `data/{symbol}/tick_data/{YYYYMMDD}.txt` (`tail_lines_limit =
+    500`) instead of parsing all ~14 MB / 150k lines from byte 0 (~500× faster).
+  - Run PnL & latency snapshot caching (`backend/src/signal_deck/runs.py`,
+    `backend/src/signal_deck/live.py`): cached `(size, mtime_ns) -> pnl` for
+    all `rustle` (`trade_log.jsonl`) and `ticktrader` (`trade_log.csv`) runs,
+    cached one-shot latency file snapshots by `(size, mtime_ns)`, and added
+    direct path resolution in `find_run` before falling back to a full
+    directory walk.
+
+- Deterministic Live vs Backtest PnL Report Builder & Multi-Window Stitching
+  (`backend/src/signal_deck/pnl_report.py`, `frontend/src/PnLReports.tsx`):
+  replaced the headless Claude CLI spawn with a self-contained, deterministic
+  programmatic report builder rendered directly inside Signal Deck (no external
+  online artifacts or interactive shell approvals required).
+  - **Automatic Backtest Resolution & Safe Replay**: for any `rustle` live run
+    (`live_<stem>/<date>`), resolves its counterpart backtest log
+    (`bt_<stem>/<date>`). If the backtest has not been run yet, generates a
+    checkpoint-free throwaway config (`bt_<stem>.toml` with all
+    `[multi_symbol.slots.config.memory]` blocks stripped and `from_date =
+    to_date = <date>`) in a temporary scratch directory outside `configs/` and
+    runs `SIGNAL_DECK_RUSTLE_BACKTEST_CMD` (`tt-replay`).
+  - **Multi-Window Join / Stitch**: select 1 or more `rustle` live runs from
+    different windows on the same day (e.g. a morning session and an afternoon
+    session after a config switch or restart) via the **PnL Reports** rail tab
+    or the **Compare** view. Segments are sorted chronologically, clipped so
+    consecutive windows never overlap, evaluated using per-slot PnL deltas
+    (`end - pre_window_baseline`) within each window, and stitched additively
+    into one continuous Live cumulative PnL curve and one continuous Backtest
+    cumulative PnL curve across the trading day.
+  - **On-Dashboard Report View & Date Filtering**: reports are persisted in
+    `SIGNAL_DECK_PNL_REPORTS_FILE` (`pnl_reports.json`), filterable by date via
+    `GET /api/pnl-reports?date=YYYY-MM-DD`, and display window summary chips,
+    a 5-card KPI strip (Backtest PnL, Live PnL, Execution Gap, Avg Win, Avg
+    Loss), an interactive stitched step chart, automated execution/slippage
+    findings, a per-slot breakdown table with visual gap bars (when configs
+    share identical slots), and 2-minute interval snapshots.
+- Date filter for historical trading days: `GET /api/runs` now accepts an
+  optional `date` query parameter (`YYYY-MM-DD` or `YYYYMMDD`). When set,
+  discovery surfaces manifest-backed and manifest-less runs for that specific
+  trading day (instead of only today's / currently-alive runs), and `find_run`
+  resolves historical manifest-less runs across all dates so their detail
+  views, trade tapes, and Claude `compare-run-pnl` jobs work on weekends or
+  past sessions. The Runs rail now includes a date picker with previous/next
+  day steppers (`‹` / `›`) and quick-jump pills (**Today / Live**,
+  **Yesterday**, **Last Fri**), scoping both the rail list and topstrip totals.
+- Claude `compare-run-pnl` launcher for `rustle` runs: the run detail header
+  (and the multi-run comparison view) now includes a **Claude PnL Compare**
+  control that spawns a background headless Claude process (`SIGNAL_DECK_CLAUDE_CMD`,
+  defaulting to `claude -p`) inside `SIGNAL_DECK_RUSTLE_CWD` with the
+  `compare-run-pnl` skill prompt and an optional `--window` override
+  (`auto`, `full`, or `HH:MM:SS-HH:MM:SS`). While running, the UI polls
+  `GET /api/runs/{project}/{run_id}/claude-compare` and surfaces a one-click
+  **Open Claude Artifact** pill link (plus copy button and collapsible execution
+  log) as soon as the shareable Claude artifact or GitHub Gist URL is produced.
+- Overview KPI strip & Interactive Trade Tape: added a 5-card KPI summary row
+  at the top of the Overview tab (**Total PnL** with peak equity, **Realized /
+  Unrealized** split with open-slot count, **Win Rate** with round-trip W-L
+  breakdown, **Max Drawdown** from peak equity, and **Total Fills** across
+  active slots), plus an interactive **Recent Trade Tape** panel with side
+  filters (`ALL`/`BUY`/`SELL`), symbol/slot search, and on-demand pagination
+  via `GET /api/runs/{project}/{run_id}/trades`.
+
 - Performance tab: on runs with at most 1,000 fills in the day (low-fill
   strategies such as spread_mm_v2 and spread_zscore_v2_midprice_v2), each
   slot row expands to list that slot's fills for the day: time, symbol, side,
