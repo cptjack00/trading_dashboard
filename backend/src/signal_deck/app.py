@@ -321,12 +321,20 @@ def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIS
             raise HTTPException(status_code=404, detail="config file not found")
 
     @app.get("/api/runs/{project}/{run_id}/overview")
-    def run_overview(project: str, run_id: str, request: Request) -> dict:
+    def run_overview(project: str, run_id: str, request: Request, include_market: bool = True) -> dict:
         require_session(request)
-        overview = live_manager.get_overview(project, run_id)
+        overview = live_manager.get_overview(project, run_id, include_market=include_market)
         if overview is None:
             raise HTTPException(status_code=404, detail="run not found")
         return _overview_json(overview)
+
+    @app.get("/api/runs/{project}/{run_id}/market")
+    def run_market(project: str, run_id: str, request: Request) -> dict:
+        require_session(request)
+        prices = live_manager.get_market_prices(project, run_id)
+        if prices is None:
+            raise HTTPException(status_code=404, detail="run not found")
+        return {"symbol_prices": _by_key(prices)}
 
     @app.get("/api/runs/{project}/{run_id}/trades")
     def run_trades(

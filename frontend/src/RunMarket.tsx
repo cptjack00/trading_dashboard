@@ -2,10 +2,16 @@ import { LineChart } from './charts'
 
 type PricePoint = { ts: number; price: number }
 
-export default function RunMarket({ symbolPrices }: { symbolPrices: Record<string, PricePoint[]> }) {
+export default function RunMarket({
+  symbolPrices,
+  loading = false,
+}: {
+  symbolPrices: Record<string, PricePoint[]>
+  loading?: boolean
+}) {
   const symbols = Object.keys(symbolPrices).sort()
   if (symbols.length === 0) {
-    return <p className="overview-empty">No market data yet.</p>
+    return <p className="overview-empty">{loading ? 'Loading market data…' : 'No market data yet.'}</p>
   }
 
   return (

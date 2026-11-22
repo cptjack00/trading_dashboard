@@ -564,3 +564,51 @@ def test_discover_runs_with_target_date_finds_historical_manifestless_and_manife
     assert found is not None
     assert found[0] == fri_dir
 
+
+def test_find_run_guesses_manifestless_rustle_configs_in_prod_and_bare_or_bt_dirs(tmp_path: Path):
+    from signal_deck.runs import find_run
+
+    root = tmp_path / "rustle-runs"
+    cwd = tmp_path / "rustle-cwd"
+    (cwd / "configs" / "prod").mkdir(parents=True)
+    prod_cfg = cwd / "configs" / "prod" / "wall_v1_live_test11.toml"
+    prod_cfg.write_text("")
+    bare_cfg = cwd / "configs" / "spread_mm_v2_live2.toml"
+    bare_cfg.write_text("")
+
+    for rel in ("live_wall_v1_live_test11/20261118", "bt_wall_v1_live_test11/20261118", "spread_mm_v2_live2/20260401"):
+        d = root / rel
+        d.mkdir(parents=True)
+        (d / "trade_log.jsonl").write_text("")
+
+    _, live_m = find_run(root, None, "rustle", "live_wall_v1_live_test11__20261118", cwd=cwd)
+    assert live_m["config_path"] == str(prod_cfg)
+    assert live_m["run_type"] == "live"
+
+    _, bt_m = find_run(root, None, "rustle", "bt_wall_v1_live_test11__20261118", cwd=cwd)
+    assert bt_m["config_path"] == str(prod_cfg)
+    assert bt_m["run_type"] == "backtest"
+
+    _, bare_m = find_run(root, None, "rustle", "spread_mm_v2_live2__20260401", cwd=cwd)
+    assert bare_m["config_path"] == str(bare_cfg)
+
+
+def test_find_run_guesses_manifestless_ticktrader_backtest_config_from_backtest_log(tmp_path: Path):
+    from signal_deck.runs import find_run
+
+    root = tmp_path / "tt-runs"
+    cwd = tmp_path / "tt-cwd"
+    cwd.mkdir(parents=True)
+    cfg = cwd / "spread_zscore_v2_midprice_v2.toml"
+    cfg.write_text('[multi_symbol]\nsymbols = ["41I1GC000", "41I1H1000"]\n')
+
+    run_dir = root / "backtest-multi-20261118-20261120"
+    run_dir.mkdir(parents=True)
+    (run_dir / "trade_log.csv").write_text("timestamp,type,trade_price\n")
+    (run_dir / "backtest.log").write_text(
+        "2026-11-22 11:52:57,685 - INFO - ticktrader.multi_symbol.strategies.spread_zscore_v2_midprice_v2: TRIGGER\n"
+    )
+
+    _, manifest = find_run(None, root, "ticktrader", "backtest-multi-20261118-20261120", cwd=cwd)
+    assert manifest["config_path"] == str(cfg)
+

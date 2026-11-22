@@ -947,3 +947,35 @@ def test_overview_turns_off_slot_fills_above_the_limit(settings, tmp_path, monke
     client.app.state.live_manager.poll_once()
 
     assert client.get("/api/runs/rustle/run-1/overview").json()["slot_fills"] is False
+
+
+def test_run_market_endpoint_loads_full_day_separately_from_overview(settings, tmp_path):
+    run_dir = tmp_path / "rustle-runs" / "spread_mm_v2_live2" / "20261120"
+    run_dir.mkdir(parents=True)
+    (run_dir / "trade_log.jsonl").write_text("")
+
+    settings.rustle_runs_dir = tmp_path / "rustle-runs"
+    settings.rustle_cwd = tmp_path / "rustle-cwd"
+    (settings.rustle_cwd / "configs").mkdir(parents=True)
+    (settings.rustle_cwd / "configs" / "spread_mm_v2_live2.toml").write_text(
+        '[multi_symbol]\nsymbols = ["VN30F1M"]\n'
+    )
+    tick_dir = settings.rustle_cwd / "data" / "41I1GC000" / "tick_data"
+    tick_dir.mkdir(parents=True)
+    (tick_dir / "20261120.txt").write_text(
+        '09:00:00.100 {"price":1850.0,"qty":1,"side":"buy"}\n'
+        '09:00:00.700 {"price":1850.5,"qty":2,"side":"sell"}\n'
+        '14:29:00.000 {"price":1860.0,"qty":1,"side":"buy"}\n'
+    )
+
+    client = make_client(settings, tmp_path)
+    login(client)
+
+    ov_resp = client.get("/api/runs/rustle/spread_mm_v2_live2__20261120/overview?include_market=false")
+    assert ov_resp.status_code == 200
+    assert ov_resp.json()["symbol_prices"] == {}
+
+    mkt_resp = client.get("/api/runs/rustle/spread_mm_v2_live2__20261120/market")
+    assert mkt_resp.status_code == 200
+    pts = mkt_resp.json()["symbol_prices"]["41I1GC000"]
+    assert [p["price"] for p in pts] == [1850.5, 1860.0]

@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import asyncio
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
 
 from .runs import (
+    _TICKTRADER_DATE_RE,
     _status,
     find_run,
     iter_runs,
@@ -42,12 +43,17 @@ from .sources.base import (
     WinRate,
     is_locked,
 )
-from .sources.market_data import MarketTickAdapter
+from .sources.market_data import (
+    MarketTickAdapter,
+    read_bucketed_market_prices,
+    resolve_futures_alias,
+)
 from .sources.rustle import RustleAdapter, RustleHealthLogAdapter, _load_run_date, _load_slot_symbols
 from .sources.ticktrader import TickTraderLatencyAdapter, TickTraderTradeLogAdapter
 
 POLL_INTERVAL_SECONDS = 1.0
 EQUITY_BUCKET_SECONDS = 1
+PRICE_BUCKET_SECONDS = 1
 TRADE_TAPE_LIMIT = 50
 SLOT_FILLS_LIMIT = 1000  # runs at or under this many fills a day get per-slot fill lists
 PRICE_HISTORY_LIMIT = 500
@@ -152,31 +158,80 @@ def _rustle_health_log_path(run_dir: Path) -> Path:
     return run_dir / "health_log.jsonl"
 
 
-def _run_symbols(project: str, manifest: dict) -> list[str]:
-    """Every real instrument this run trades, resolved from its config (the
-    run's own *input*, unlike its trade log) - used only to pick which
-    `data/{symbol}/tick_data/` file(s) the independent collector is writing
-    for it. A rustle multi-symbol config with unresolvable slots (or a
-    manifest-less run with no config_path at all) yields no symbols here,
-    same limitation the old per-slot fallback had - not something tailing the
-    collector's own files can fix without a symbol name to look up."""
-    config_path = manifest.get("config_path")
-    if not config_path:
-        return []
-    if project == "rustle":
-        return sorted(set(_load_slot_symbols(Path(config_path)).values()))
-    try:
-        data = tomllib.loads(Path(config_path).read_text())
-    except (OSError, tomllib.TOMLDecodeError):
-        return []
+def _extract_toml_symbols(data: dict) -> set[str]:
+    """Collect every instrument symbol or futures alias declared across any of
+    rustle's or TickTrader-para's config shapes: top-level `symbol`,
+    `[multi_symbol].symbols`, and per-slot `members` / `config.symbol` /
+    `config.main_leg` / `config.far_leg`."""
+    found: set[str] = set()
+    top = data.get("symbol")
+    if isinstance(top, str) and top:
+        found.add(top)
     multi = data.get("multi_symbol")
-    if isinstance(multi, dict) and isinstance(multi.get("symbols"), list):
-        return sorted({s for s in multi["symbols"] if isinstance(s, str) and s})
-    symbol = data.get("symbol")
-    return [symbol] if isinstance(symbol, str) and symbol else []
+    if isinstance(multi, dict):
+        syms = multi.get("symbols")
+        if isinstance(syms, list):
+            for s in syms:
+                if isinstance(s, str) and s:
+                    found.add(s)
+        slots = multi.get("slots")
+        if isinstance(slots, list):
+            for slot in slots:
+                if not isinstance(slot, dict):
+                    continue
+                members = slot.get("members")
+                if isinstance(members, list):
+                    for m in members:
+                        if isinstance(m, str) and m:
+                            found.add(m)
+                cfg = slot.get("config")
+                if isinstance(cfg, dict):
+                    for key in ("symbol", "main_leg", "far_leg"):
+                        val = cfg.get(key)
+                        if isinstance(val, str) and val:
+                            found.add(val)
+    top_slots = data.get("slots")
+    if isinstance(top_slots, list):
+        for slot in top_slots:
+            if not isinstance(slot, dict):
+                continue
+            cfg = slot.get("config")
+            if isinstance(cfg, dict):
+                val = cfg.get("symbol")
+                if isinstance(val, str) and val:
+                    found.add(val)
+    return found
+
+
+def _run_symbols(project: str, manifest: dict) -> list[str]:
+    """Every real instrument or alias this run trades, resolved from its config
+    (across both single-symbol and multi-symbol shapes in rustle and
+    TickTrader-para), falling back to `manifest["symbol"]`."""
+    found: set[str] = set()
+    config_path = manifest.get("config_path")
+    if config_path:
+        path = Path(config_path)
+        if project == "rustle":
+            found.update(_load_slot_symbols(path).values())
+        try:
+            data = tomllib.loads(path.read_text())
+        except (OSError, tomllib.TOMLDecodeError):
+            data = {}
+        found.update(_extract_toml_symbols(data))
+    manifest_sym = manifest.get("symbol")
+    if isinstance(manifest_sym, str) and manifest_sym:
+        found.add(manifest_sym)
+    return sorted(found)
 
 
 def _resolve_run_day(project: str, run_dir: Path, manifest: dict) -> str:
+    # A run dir whose own name carries an 8-digit YYYYMMDD date token (both
+    # `ticktrader-YYYYMMDD-HHMMSS` and rustle's `<mode>_<config>/YYYYMMDD/`)
+    # always wins over a config's `from_date`, which is often a stale backtest
+    # date left in a live production config.
+    match = _TICKTRADER_DATE_RE.search(run_dir.name)
+    if match:
+        return match.group(1)
     if project == "ticktrader":
         return ticktrader_run_date(run_dir, manifest)
     config_path = manifest.get("config_path")
@@ -186,6 +241,50 @@ def _resolve_run_day(project: str, run_dir: Path, manifest: dict) -> str:
 
 def _market_tick_path(cwd: Path, symbol: str, day: str) -> Path:
     return cwd / "data" / symbol / "tick_data" / f"{day}.txt"
+
+
+def _data_roots(cwd: Path, manifest: dict) -> list[Path]:
+    """Candidate `data/` roots for a run: `{cwd}/data` first, followed by any
+    `data_dir` declared in the run's config TOML (e.g. a rustle config pointing
+    at TickTrader-para's shared `data/` tree)."""
+    roots = [cwd / "data"]
+    config_path = manifest.get("config_path")
+    if config_path:
+        try:
+            cfg_data_dir = tomllib.loads(Path(config_path).read_text()).get("data_dir")
+        except (OSError, tomllib.TOMLDecodeError):
+            cfg_data_dir = None
+        if isinstance(cfg_data_dir, str) and cfg_data_dir:
+            p = Path(cfg_data_dir)
+            if not p.is_absolute():
+                p = cwd / p
+            if p not in roots:
+                roots.append(p)
+    return roots
+
+
+def _resolve_symbol_tick_paths(
+    cwd: Path, manifest: dict, symbols: list[str], day: str
+) -> list[tuple[str, Path]]:
+    """Resolve each symbol (or futures alias like `VN30F1M`) to `(resolved_symbol,
+    tick_file_path)` on `day`, checking contract-code directories first so live
+    and rustle runs using aliases find the collector's contract-code files."""
+    roots = _data_roots(cwd, manifest)
+    resolved_by_symbol: dict[str, Path] = {}
+    for symbol in symbols:
+        code = resolve_futures_alias(symbol, day)
+        candidates = [code, symbol] if code and code != symbol else [symbol]
+        for candidate in candidates:
+            if candidate in resolved_by_symbol:
+                break
+            found_path = next(
+                (root / candidate / "tick_data" / f"{day}.txt" for root in roots if (root / candidate / "tick_data" / f"{day}.txt").is_file()),
+                None,
+            )
+            if found_path is not None:
+                resolved_by_symbol[candidate] = found_path
+                break
+    return [(sym, resolved_by_symbol[sym]) for sym in sorted(resolved_by_symbol)]
 
 
 _latency_snapshot_cache: dict[Path, tuple[tuple[int, int], dict[str, list[LatencySample]]]] = {}
@@ -301,6 +400,29 @@ def _bucket_equity(points: list[EquityPoint]) -> list[EquityPoint]:
     for point in points:
         by_bucket[int(point.ts // EQUITY_BUCKET_SECONDS)] = point
     return [by_bucket[key] for key in sorted(by_bucket)]
+
+
+def _bucket_prices(points: list[PricePoint]) -> list[PricePoint]:
+    """Keep the latest `PricePoint` observed within each `PRICE_BUCKET_SECONDS`-wide
+    (1s) bucket across the whole trading day (~12k points max per symbol instead
+    of 130k+ raw ticks, matching lightweight-charts' 1s time resolution)."""
+    by_bucket: dict[int, PricePoint] = {}
+    for point in points:
+        by_bucket[int(point.ts // PRICE_BUCKET_SECONDS)] = point
+    return [by_bucket[key] for key in sorted(by_bucket)]
+
+
+def _merge_bucketed_prices(
+    target: dict[str, list[PricePoint]], new: dict[str, list[PricePoint]]
+) -> dict[str, list[PricePoint]]:
+    delta: dict[str, list[PricePoint]] = {}
+    for key, values in new.items():
+        if not values:
+            continue
+        bucketed_new = _bucket_prices(values)
+        delta[key] = bucketed_new
+        target[key] = _bucket_prices(target.get(key, []) + bucketed_new)
+    return delta
 
 
 @dataclass
@@ -461,12 +583,12 @@ class LiveIngestionManager:
         _merge_latest_by_slot(state.latest_win_rates, win_rates)
         fill_history_delta = _record_fills(state.fill_totals, state.fill_history, fills)
         _merge_latest_health(state.latest_health, health)
-        _merge_capped(state.symbol_prices, prices, PRICE_HISTORY_LIMIT)
+        prices_delta = _merge_bucketed_prices(state.symbol_prices, prices)
         _merge_extend(state.channel_latency, latency)
 
         delta = Delta(
             equity=equity, trades=trades, pnl=pnl, win_rates=win_rates, fills=fills, health=health,
-            symbol_prices=prices, channel_latency=latency, fill_history=fill_history_delta,
+            symbol_prices=prices_delta, channel_latency=latency, fill_history=fill_history_delta,
         )
         for queue in state.subscribers:
             queue.put_nowait(delta)
@@ -487,15 +609,13 @@ class LiveIngestionManager:
         if cwd is None:
             return {}
         day = _resolve_run_day(project, run_dir, manifest)
+        symbols = _run_symbols(project, manifest)
         result: dict[str, list[PricePoint]] = {}
-        for symbol in _run_symbols(project, manifest):
-            path = _market_tick_path(cwd, symbol, day)
-            if not path.is_file():
-                continue
+        for symbol, path in _resolve_symbol_tick_paths(cwd, manifest, symbols, day):
             if adapters is None:
-                points = MarketTickAdapter(
-                    path, symbol=symbol, day=day, tail_lines_limit=PRICE_HISTORY_LIMIT
-                ).tail().symbol_prices.get(symbol, [])
+                points = read_bucketed_market_prices(
+                    path, symbol=symbol, day=day, bucket_seconds=PRICE_BUCKET_SECONDS
+                )
             else:
                 adapter = adapters.get(symbol)
                 if adapter is None:
@@ -533,7 +653,22 @@ class LiveIngestionManager:
             state.latency_adapters["health"] = adapter
         return adapter.tail().channel_latency
 
-    def get_overview(self, project: str, run_id: str) -> Overview | None:
+    def get_market_prices(self, project: str, run_id: str) -> dict[str, list[PricePoint]] | None:
+        """Full-day 1-second-bucketed market price series for every instrument
+        this run trades, loaded on demand when the Market tab is opened."""
+        key = (project, run_id)
+        state = self._live.get(key)
+        if state is not None:
+            return {k: list(v) for k, v in state.symbol_prices.items()}
+        found = find_run(
+            self._rustle_root, self._ticktrader_root, project, run_id, cwd=self._cwds.get(project)
+        )
+        if found is None:
+            return None
+        run_dir, manifest = found
+        return self._tail_market_prices(project, run_dir, manifest, None)
+
+    def get_overview(self, project: str, run_id: str, *, include_market: bool = True) -> Overview | None:
         key = (project, run_id)
 
         state = self._live.get(key)
@@ -544,14 +679,24 @@ class LiveIngestionManager:
                 equity=list(state.equity), trades=list(state.trades),
                 pnl=list(state.latest_pnl.values()), win_rates=list(state.latest_win_rates.values()),
                 fills=list(state.fill_totals.values()), health=list(state.latest_health.values()),
-                symbol_prices={k: list(v) for k, v in state.symbol_prices.items()},
+                symbol_prices={k: list(v) for k, v in state.symbol_prices.items()} if include_market else {},
                 channel_latency={k: list(v) for k, v in state.channel_latency.items()},
                 fill_history={k: list(v) for k, v in state.fill_history.items()},
             )
 
         cached = self._completed_cache.get(key)
         if cached is not None and _log_signature(cached[0]) == cached[1]:
-            return cached[2]
+            overview = cached[2]
+            if include_market and not overview.symbol_prices:
+                found = find_run(
+                    self._rustle_root, self._ticktrader_root, project, run_id, cwd=self._cwds.get(project)
+                )
+                if found is not None:
+                    run_dir, manifest = found
+                    overview.symbol_prices = self._tail_market_prices(project, run_dir, manifest, None)
+            if not include_market and overview.symbol_prices:
+                return replace(overview, symbol_prices={})
+            return overview
 
         found = find_run(
             self._rustle_root, self._ticktrader_root, project, run_id, cwd=self._cwds.get(project)
@@ -571,11 +716,14 @@ class LiveIngestionManager:
             channel_latency = {}
 
         # Independent of the trade log below (which may not exist yet, or be
-        # encrypted-locked) - see `_tail_market_prices`.
-        symbol_prices = {
-            symbol: points[-PRICE_HISTORY_LIMIT:]
-            for symbol, points in self._tail_market_prices(project, run_dir, manifest, None).items()
-        }
+        # encrypted-locked) - see `_tail_market_prices`. When `include_market=False`,
+        # deferred to `GET /api/runs/{project}/{run_id}/market` so initial Overview
+        # load never blocks on parsing full-day market tick files.
+        symbol_prices = (
+            self._tail_market_prices(project, run_dir, manifest, None)
+            if include_market
+            else {}
+        )
 
         if not log_paths:
             overview = Overview(
@@ -641,7 +789,7 @@ class LiveIngestionManager:
         """Older page of a run's full (uncapped) trade history, for the trade
         tape's scroll-to-load - `/overview` only ever hands back the latest
         `TRADE_TAPE_LIMIT` for first paint."""
-        overview = self.get_overview(project, run_id)
+        overview = self.get_overview(project, run_id, include_market=False)
         if overview is None:
             return None
         trades = overview.trades

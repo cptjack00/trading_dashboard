@@ -4,6 +4,12 @@
 
 ### Added
 
+- Dedicated on-demand Market endpoint (`GET /api/runs/{project}/{run_id}/market`,
+  `backend/src/signal_deck/app.py`, `backend/src/signal_deck/live.py`,
+  `frontend/src/RunOverview.tsx`, `frontend/src/RunMarket.tsx`): opening a run
+  now fetches `/overview?include_market=false` for instant Overview/Performance
+  first paint and lazily loads full-day 1-second-bucketed market price charts
+  only when the **Market** tab is opened.
 - Resizable sidebar rail (`frontend/src/App.tsx`, `frontend/src/index.css`):
   added a vertical drag handle on the right edge of the left rail (`240px` to
   `720px`, persisted in `localStorage` under `signal_deck_rail_width`, with
@@ -29,10 +35,14 @@
     `json.loads` (skipping the ~99.9% `OPEN`/`REPLACED`/`CANCELLED` lines on
     200+ MB logs, ~6× faster) and replaces per-line `datetime.strptime` with
     precomputed midnight epoch + `HH:MM:SS.mmm` slice arithmetic.
-  - `MarketTickAdapter` (`backend/src/signal_deck/sources/market_data.py`,
-    `backend/src/signal_deck/live.py`): one-shot snapshot reads now seek near
-    the end of `data/{symbol}/tick_data/{YYYYMMDD}.txt` (`tail_lines_limit =
-    500`) instead of parsing all ~14 MB / 150k lines from byte 0 (~500× faster).
+  - `read_bucketed_market_prices` (`backend/src/signal_deck/sources/market_data.py`,
+    `backend/src/signal_deck/live.py`): full-day market tick files
+    (`data/{symbol}/tick_data/{YYYYMMDD}.txt`) are deduplicated by `HH:MM:SS`
+    second prefix before regex/float parsing (~45 ms for a 13.5 MB / 132k-line
+    day), bucketed to 1-second resolution (`PRICE_BUCKET_SECONDS = 1`, matching
+    `lightweight-charts`' integer-second time axis), and cached by
+    `(path, day, bucket_seconds) -> (st_size, st_mtime_ns)` so repeat views and
+    runs sharing an instrument on the same day resolve in 0 ms.
   - Run PnL & latency snapshot caching (`backend/src/signal_deck/runs.py`,
     `backend/src/signal_deck/live.py`): cached `(size, mtime_ns) -> pnl` for
     all `rustle` (`trade_log.jsonl`) and `ticktrader` (`trade_log.csv`) runs,
@@ -380,6 +390,27 @@
 - Removed the Overview tab's trade tape (raw fill-by-fill table) - unused.
 
 ### Fixed
+
+- Market tab now renders full-day price charts across all `rustle` and
+  `TickTrader-para` runs (`backend/src/signal_deck/runs.py`,
+  `backend/src/signal_deck/live.py`, `backend/src/signal_deck/sources/market_data.py`,
+  `frontend/src/RunOverview.tsx`):
+  - Replaced the 500-raw-tick cap (`PRICE_HISTORY_LIMIT = 500`, which only held
+    ~20–60 seconds of an active futures session) with full-day 1-second time
+    bucketing (`PRICE_BUCKET_SECONDS = 1`) on both the backend and frontend SSE
+    stream.
+  - Resolved index-futures aliases (`VN30F1M`, `VN30F2M`, `VN30F1Q`, `VN30F2Q`,
+    `VN100F1M`, `VN100F2M`, `VN100F1Q`, `VN100F2Q`) to their session contract
+    codes (`41I1*`, `41I2*`, including third-Thursday delivery roll and Vietnam
+    holiday step-back) so runs configured with aliases find the independent
+    collector's contract-code tick files.
+  - Fixed `rustle` manifest-less config discovery to search `configs/prod/` as
+    well as `configs/` across `live_`, `bt_`, `backtest_`, and unprefixed run
+    folders; extracted symbols across `[multi_symbol].symbols`, `slots[].members`,
+    `main_leg`, and `far_leg` in addition to `slot.config.symbol`; anchored the
+    run date to the run folder's `YYYYMMDD` name before falling back to the
+    config's `from_date`; honored `data_dir` in TOML configs; and allowed the
+    Market tab to render even when a run's trade log is encrypted-locked.
 
 - A live multi-symbol run (spread_mm_v2, spread_zscore_v2_midprice_v2) now
   books PnL on positions carried over from an earlier session. Each restart

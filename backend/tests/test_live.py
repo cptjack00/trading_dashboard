@@ -537,3 +537,46 @@ def test_ticktrader_multi_symbol_config_resolves_market_prices_for_every_symbol(
 
     overview = manager.get_overview("ticktrader", "ticktrader-multi-20260904-084701")
     assert set(overview.symbol_prices) == {"41I1G9000", "41I1GA000"}
+
+
+def test_market_prices_resolve_aliases_and_folder_date_and_keep_full_day_1s_buckets(tmp_path: Path):
+    # A manifest-less rustle run in `<mode>_<config>/<YYYYMMDD>/` whose config
+    # has a stale `from_date` and uses futures aliases (`VN30F1M`, `VN30F2M`)
+    # must resolve the folder's date (`20261120`), map the aliases to their
+    # contract codes (`41I1GC000`, `41I1H1000`), and return the full day's
+    # 1-second-bucketed series without truncating at 500 points.
+    root = tmp_path / "rustle-runs"
+    run_dir = root / "spread_mm_v2_live2" / "20261120"
+    run_dir.mkdir(parents=True)
+    (run_dir / "trade_log.jsonl").write_text("")
+
+    cwd = tmp_path / "rustle-cwd"
+    (cwd / "configs").mkdir(parents=True)
+    (cwd / "configs" / "spread_mm_v2_live2.toml").write_text(
+        'from_date = "20260401"\n'
+        '[multi_symbol]\n'
+        'strategy = "spread_mm_v2"\n'
+        'symbols = ["VN30F1M", "VN30F2M"]\n'
+    )
+
+    for code in ("41I1GC000", "41I1H1000"):
+        tick_dir = cwd / "data" / code / "tick_data"
+        tick_dir.mkdir(parents=True)
+        rows = [
+            f'09:{(i // 60) % 60:02d}:{i % 60:02d}.200 {{"price":{1800.0 + i},"qty":1,"side":"buy"}}'
+            for i in range(650)
+        ]
+        (tick_dir / "20261120.txt").write_text("\n".join(rows) + "\n")
+
+    manager = LiveIngestionManager(root, None, cwd, None)
+
+    overview_no_market = manager.get_overview("rustle", "spread_mm_v2_live2__20261120", include_market=False)
+    assert overview_no_market is not None
+    assert overview_no_market.symbol_prices == {}
+
+    prices = manager.get_market_prices("rustle", "spread_mm_v2_live2__20261120")
+    assert prices is not None
+    assert set(prices) == {"41I1GC000", "41I1H1000"}
+    assert len(prices["41I1GC000"]) == 650
+    assert prices["41I1GC000"][0].price == 1800.0
+    assert prices["41I1GC000"][-1].price == 2449.0

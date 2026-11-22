@@ -3,7 +3,11 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from signal_deck.sources.market_data import MarketTickAdapter
+from signal_deck.sources.market_data import (
+    MarketTickAdapter,
+    read_bucketed_market_prices,
+    resolve_futures_alias,
+)
 
 
 def _epoch(day: str, timestamp: str) -> float:
@@ -54,3 +58,39 @@ def test_tail_lines_limit_seeks_near_eof_for_large_tick_file(tmp_path: Path):
     prices = result.symbol_prices["S"]
     assert 50 <= len(prices) < 500
     assert prices[-1].price == 1999.0
+
+
+def test_resolve_futures_alias_handles_delivery_roll_and_tet_holiday():
+    # Nov 19, 2026 is the third Thursday (delivery day): F1M is still Nov (GB).
+    assert resolve_futures_alias("VN30F1M", "20261119") == "41I1GB000"
+    assert resolve_futures_alias("VN30F2M", "20261119") == "41I1GC000"
+    assert resolve_futures_alias("VN30F1Q", "20261119") == "41I1H3000"
+    assert resolve_futures_alias("VN30F2Q", "20261119") == "41I1H6000"
+
+    # Nov 20, 2026 (session after delivery): F1M rolls to Dec (GC), F2M to Jan 2027 (H1).
+    assert resolve_futures_alias("VN30F1M", "20261120") == "41I1GC000"
+    assert resolve_futures_alias("VN30F2M", "20261120") == "41I1H1000"
+    assert resolve_futures_alias("VN100F1M", "20261120") == "41I2GC000"
+
+    # Feb 19, 2026 (third Thursday) was Tet holiday, so delivery stepped back to Feb 13:
+    # by Feb 19 F1M has already rolled to Mar (G3).
+    assert resolve_futures_alias("VN30F1M", "20260219") == "41I1G3000"
+    assert resolve_futures_alias("41I1GC000", "20261120") is None
+
+
+def test_read_bucketed_market_prices_keeps_full_day_at_1s_resolution(tmp_path: Path):
+    path = tmp_path / "20260828.txt"
+    # 700 distinct seconds (exceeding the old 500-tick cap) with two ticks per second.
+    rows = []
+    for i in range(700):
+        mm = (i // 60) % 60
+        ss = i % 60
+        rows.append(f'09:{mm:02d}:{ss:02d}.100 {{"price":{1000.0 + i},"qty":1,"side":"buy"}}')
+        rows.append(f'09:{mm:02d}:{ss:02d}.800 {{"price":{2000.0 + i},"qty":1,"side":"sell"}}')
+    path.write_text("\n".join(rows) + "\n")
+
+    points = read_bucketed_market_prices(path, symbol="41I1G9000", day="20260828", bucket_seconds=1)
+
+    assert len(points) == 700
+    assert points[0].price == 2000.0
+    assert points[-1].price == 2699.0

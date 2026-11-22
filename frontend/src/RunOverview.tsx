@@ -61,8 +61,8 @@ const TABS: { key: Tab; label: string }[] = [
 ]
 
 const EQUITY_BUCKET_SECONDS = 1 // matches live.py's EQUITY_BUCKET_SECONDS
+const PRICE_BUCKET_SECONDS = 1 // matches live.py's PRICE_BUCKET_SECONDS
 const TRADE_LIMIT = 50
-const PRICE_LIMIT = 500
 const FILLS_HISTORY_LIMIT = 500 // matches live.py's FILLS_HISTORY_LIMIT
 
 function mergeLatestByKey<T>(current: T[], incoming: T[], keyOf: (item: T) => string): T[] {
@@ -123,6 +123,25 @@ function bucketEquity(points: EquityPoint[]): EquityPoint[] {
   const byBucket = new Map<number, EquityPoint>()
   for (const p of points) byBucket.set(Math.floor(p.ts / EQUITY_BUCKET_SECONDS), p)
   return [...byBucket.entries()].sort((a, b) => a[0] - b[0]).map(([, p]) => p)
+}
+
+function bucketPrices(points: PricePoint[]): PricePoint[] {
+  const byBucket = new Map<number, PricePoint>()
+  for (const p of points) byBucket.set(Math.floor(p.ts / PRICE_BUCKET_SECONDS), p)
+  return [...byBucket.entries()].sort((a, b) => a[0] - b[0]).map(([, p]) => p)
+}
+
+function mergeBucketedPrices(
+  current: Record<string, PricePoint[]>,
+  incoming: Record<string, PricePoint[]>,
+): Record<string, PricePoint[]> {
+  const keys = Object.keys(incoming)
+  if (keys.length === 0) return current
+  const next = { ...current }
+  for (const key of keys) {
+    next[key] = bucketPrices([...(next[key] ?? []), ...incoming[key]])
+  }
+  return next
 }
 
 function computeEquityMetrics(points: EquityPoint[]): { peak: number; maxDrawdown: number } {
@@ -278,13 +297,17 @@ export default function RunOverview({
 }) {
   const [overview, setOverview] = useState<Overview | null>(null)
   const [tab, setTab] = useState<Tab>('overview')
+  const [marketLoaded, setMarketLoaded] = useState(false)
+  const [marketLoading, setMarketLoading] = useState(false)
 
   useEffect(() => {
     let cancelled = false
     // App keys RunOverview by run identity, so a run switch remounts this
     // component fresh (new state, new chart instances) instead of patching in
-    // place - no reset-on-change needed here.
-    fetch(`/api/runs/${run.project}/${run.run_id}/overview`)
+    // place - no reset-on-change needed here. Defer full-day market price
+    // loading to `/market` below so opening a run on Overview never waits on
+    // parsing or downloading full-day market tick files.
+    fetch(`/api/runs/${run.project}/${run.run_id}/overview?include_market=false`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data: Overview | null) => {
         if (!cancelled && data) setOverview(data)
@@ -293,6 +316,38 @@ export default function RunOverview({
       cancelled = true
     }
   }, [run.project, run.run_id])
+
+  useEffect(() => {
+    if (tab !== 'market' || marketLoaded) return
+    let cancelled = false
+    setMarketLoading(true)
+    fetch(`/api/runs/${run.project}/${run.run_id}/market`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { symbol_prices?: Record<string, PricePoint[]> } | null) => {
+        if (cancelled) return
+        if (data?.symbol_prices) {
+          setOverview((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  symbol_prices: mergeBucketedPrices(data.symbol_prices!, prev.symbol_prices),
+                }
+              : prev,
+          )
+        }
+        setMarketLoaded(true)
+        setMarketLoading(false)
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setMarketLoaded(true)
+          setMarketLoading(false)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [tab, marketLoaded, run.project, run.run_id])
 
   const isLive = overview?.live_tracked ?? false
 
@@ -323,7 +378,7 @@ export default function RunOverview({
               win_rates: mergeLatestByKey(prev.win_rates, delta.win_rates, (w) => w.slot),
               fills: mergeFillCounts(prev.fills, delta.fills),
               health: mergeLatestByKey(prev.health, delta.health, (h) => h.component),
-              symbol_prices: mergeCapped(prev.symbol_prices, delta.symbol_prices, PRICE_LIMIT),
+              symbol_prices: mergeBucketedPrices(prev.symbol_prices, delta.symbol_prices),
               channel_latency: mergeUncapped(prev.channel_latency, delta.channel_latency),
               fill_history: mergeCapped(prev.fill_history, delta.fill_history, FILLS_HISTORY_LIMIT),
             }
@@ -348,6 +403,9 @@ export default function RunOverview({
     if (tab === 'latency') {
       return <RunLatency channelLatency={overview.channel_latency} health={overview.health} />
     }
+    if (tab === 'market') {
+      return <RunMarket symbolPrices={overview.symbol_prices} loading={marketLoading} />
+    }
     if (overview.encrypted_locked) {
       return <p className="overview-locked">🔒 encrypted — no key configured</p>
     }
@@ -362,9 +420,6 @@ export default function RunOverview({
           slotFills={overview.slot_fills}
         />
       )
-    }
-    if (tab === 'market') {
-      return <RunMarket symbolPrices={overview.symbol_prices} />
     }
 
     const totalFills = overview.fills.reduce((sum, f) => sum + f.count, 0)
