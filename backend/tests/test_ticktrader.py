@@ -235,3 +235,28 @@ def test_latency_line_cut_mid_write_is_not_parsed_until_complete(tmp_path: Path)
         f.write(first_line[len(first_line) // 2 :])
     completed = adapter.tail()
     assert len(completed.channel_latency["api"]) == 1
+
+
+def test_latency_adapter_buckets_multiple_samples_within_same_second(tmp_path: Path):
+    path = tmp_path / "latency.jsonl"
+    path.write_text(
+        "\n".join(
+            [
+                '{"ts": "2026-05-12T09:00:01.100+07:00", "duration_ms": 10.0}',
+                '{"ts": "2026-05-12T09:00:01.500+07:00", "duration_ms": 20.0}',
+                '{"ts": "2026-05-12T09:00:01.900+07:00", "duration_ms": 30.0}',
+                '{"ts": "2026-05-12T09:00:02.200+07:00", "duration_ms": 40.0}',
+            ]
+        )
+        + "\n"
+    )
+    adapter = TickTraderLatencyAdapter(path, channel="data")
+
+    result = adapter.tail()
+
+    samples = result.channel_latency["data"]
+    assert len(samples) == 2
+    assert samples[0].mean == 20.0
+    assert samples[0].p99 == 30.0
+    assert samples[1].mean == 25.0
+    assert samples[1].p99 == 40.0

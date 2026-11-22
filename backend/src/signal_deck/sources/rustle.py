@@ -23,6 +23,7 @@ launches pass `--out`, which itself only accepts a single resolved date).
 
 from __future__ import annotations
 
+import bisect
 import json
 import tomllib
 from dataclasses import dataclass
@@ -55,6 +56,13 @@ def _load_run_date(config_path: Path) -> str | None:
     return date if isinstance(date, str) else None
 
 
+def _day_epoch(day_yyyymmdd: str) -> float | None:
+    try:
+        return datetime.strptime(day_yyyymmdd, "%Y%m%d").timestamp()
+    except ValueError:
+        return None
+
+
 class RustleAdapter(LogSourceAdapter):
     def __init__(self, path: Path, *, config_path: Path | None = None, **kwargs: Any) -> None:
         super().__init__(path, **kwargs)
@@ -65,6 +73,7 @@ class RustleAdapter(LogSourceAdapter):
         # (relative time ordering within the run is still correct) instead of
         # refusing to render when a config can't be read.
         self._run_date = run_date or datetime.now().strftime("%Y%m%d")
+        self._day_epoch = _day_epoch(self._run_date)
         self._slot_realized: dict[str, float] = {}
         self._slot_open_realized: dict[str, float] = {}
         self._slot_wins: dict[str, int] = {}
@@ -78,6 +87,16 @@ class RustleAdapter(LogSourceAdapter):
         self._last_ts = float("-inf")
 
     def _epoch(self, timestamp: str) -> float:
+        if self._day_epoch is not None and len(timestamp) >= 8 and timestamp[2] == ":" and timestamp[5] == ":":
+            try:
+                return (
+                    self._day_epoch
+                    + int(timestamp[0:2]) * 3600
+                    + int(timestamp[3:5]) * 60
+                    + float(timestamp[6:])
+                )
+            except ValueError:
+                pass
         dt = datetime.strptime(f"{self._run_date} {timestamp}", "%Y%m%d %H:%M:%S.%f")
         return dt.timestamp()
 
@@ -93,6 +112,11 @@ class RustleAdapter(LogSourceAdapter):
         return -baseline if self._flat.get(slot, False) else 0.0
 
     def parse_line(self, line: bytes, into: ParsedLog) -> None:
+        # 99.9%+ of a production trade_log.jsonl is OPEN/REPLACED/CANCELLED
+        # order-lifecycle noise; skip lines that can't carry FILLED, MARK, or
+        # OPEN_MARK before paying for json.loads.
+        if b'"FILLED"' not in line and b'"MARK"' not in line and b'"OPEN_MARK"' not in line:
+            return
         text = line.strip()
         if not text:
             return
@@ -214,6 +238,23 @@ def _spills_past_buckets(buckets: list[tuple[float, int]], total: int, pct: floa
     return total > 0 and bool(buckets) and buckets[-1][1] < pct * total
 
 
+def _bucket_percentile_fast(les: list[float], counts: list[int], total: int, pct: float) -> float:
+    """Prometheus's own `histogram_quantile` approach: binary-search the bucket
+    where the cumulative count crosses the target rank and linearly interpolate."""
+    if total <= 0 or not counts:
+        return 0.0
+    rank = pct * total
+    idx = bisect.bisect_left(counts, rank)
+    if idx >= len(counts):
+        return les[-1]
+    le = les[idx]
+    count = counts[idx]
+    prev_le = les[idx - 1] if idx > 0 else 0.0
+    prev_count = counts[idx - 1] if idx > 0 else 0
+    span = count - prev_count
+    return le if span <= 0 else prev_le + (rank - prev_count) / span * (le - prev_le)
+
+
 class RustleHealthLogAdapter(LogSourceAdapter):
     """Tails rustle's `health_log.jsonl` - a live/shadow-only, ~5s-cadence
     snapshot of the same in-process Prometheus histograms `/metrics` would
@@ -228,47 +269,62 @@ class RustleHealthLogAdapter(LogSourceAdapter):
 
     def __init__(self, path: Path, **kwargs: Any) -> None:
         super().__init__(path, **kwargs)
-        self._previous: dict[str, _HistTotals] = {}
+        self._previous: dict[str, tuple[int, float, list[int]]] = {}
+        self._channel_les: dict[str, list[float]] = {}
 
     def parse_line(self, line: bytes, into: ParsedLog) -> None:
         text = line.strip()
         if not text:
             return
+        if b'"md_latency":[]' in text and b'"api_request":[]' in text:
+            return
         event: dict[str, Any] = json.loads(text)
         ts = event.get("ts_ms", 0) / 1000.0
 
         for family, prefix in (("md_latency", "md"), ("api_request", "api")):
-            merged: dict[str, _HistTotals] = {}
-            for entry in event.get(family, []):
-                totals = _HistTotals(
-                    count=entry["count"],
-                    sum=entry["sum"],
-                    buckets=[(b["le"], b["count"]) for b in entry["buckets"]],
-                )
+            entries = event.get(family)
+            if not entries:
+                continue
+            merged: dict[str, list[Any]] = {}
+            for entry in entries:
                 key = _reduce_key(family, entry.get("labels", {}))
-                merged[key] = _merge_hist(merged[key], totals) if key in merged else totals
-
-            for key, totals in merged.items():
                 channel = f"{prefix}:{key}"
+                buckets = entry["buckets"]
+                if channel not in self._channel_les:
+                    self._channel_les[channel] = [b["le"] for b in buckets]
+                counts = [b["count"] for b in buckets]
+                cur = merged.get(channel)
+                if cur is None:
+                    merged[channel] = [entry["count"], entry["sum"], counts]
+                else:
+                    cur[0] += entry["count"]
+                    cur[1] += entry["sum"]
+                    cur_c = cur[2]
+                    for i, c in enumerate(counts):
+                        cur_c[i] += c
+
+            for channel, (tot_count, tot_sum, tot_counts) in merged.items():
                 prior = self._previous.get(channel)
-                self._previous[channel] = totals
+                self._previous[channel] = (tot_count, tot_sum, tot_counts)
                 # A run's own restart resets the underlying counters to zero,
                 # producing a negative delta here too - either way there's no
                 # valid interval to report yet, just a new baseline to diff from.
-                if prior is None or totals.count - prior.count <= 0:
+                if prior is None or tot_count - prior[0] <= 0:
                     continue
 
-                delta_count = totals.count - prior.count
-                delta_sum = totals.sum - prior.sum
-                delta_buckets = [(le, c - pc) for (le, c), (_, pc) in zip(totals.buckets, prior.buckets)]
+                delta_count = tot_count - prior[0]
+                delta_sum = tot_sum - prior[1]
+                delta_counts = [c - pc for c, pc in zip(tot_counts, prior[2])]
+                les = self._channel_les[channel]
+                last_c = delta_counts[-1] if delta_counts else 0
                 into.add_latency(
                     channel,
                     LatencySample(
                         ts=ts,
                         mean=(delta_sum / delta_count) * 1000,
-                        p99=_bucket_percentile(delta_buckets, delta_count, 0.99) * 1000,
-                        p999=_bucket_percentile(delta_buckets, delta_count, 0.999) * 1000,
-                        p99_capped=_spills_past_buckets(delta_buckets, delta_count, 0.99),
-                        p999_capped=_spills_past_buckets(delta_buckets, delta_count, 0.999),
+                        p99=_bucket_percentile_fast(les, delta_counts, delta_count, 0.99) * 1000,
+                        p999=_bucket_percentile_fast(les, delta_counts, delta_count, 0.999) * 1000,
+                        p99_capped=delta_count > 0 and bool(delta_counts) and last_c < 0.99 * delta_count,
+                        p999_capped=delta_count > 0 and bool(delta_counts) and last_c < 0.999 * delta_count,
                     ),
                 )

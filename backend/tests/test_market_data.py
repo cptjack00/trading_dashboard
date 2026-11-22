@@ -38,3 +38,19 @@ def test_lines_missing_price_or_malformed_json_are_skipped(tmp_path: Path):
     result = adapter.tail()
 
     assert [p.price for p in result.symbol_prices["S"]] == [1.0]
+
+
+def test_tail_lines_limit_seeks_near_eof_for_large_tick_file(tmp_path: Path):
+    path = tmp_path / "20260828.txt"
+    rows = [
+        f'09:{(i // 60) % 60:02d}:{i % 60:02d}.000 {{"price":{1000.0 + i},"qty":1,"side":"buy"}}'
+        for i in range(1000)
+    ]
+    path.write_text("\n".join(rows) + "\n")
+    adapter = MarketTickAdapter(path, symbol="S", day="20260828", tail_lines_limit=50)
+
+    result = adapter.tail()
+
+    prices = result.symbol_prices["S"]
+    assert 50 <= len(prices) < 500
+    assert prices[-1].price == 1999.0

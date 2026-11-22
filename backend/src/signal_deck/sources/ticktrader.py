@@ -8,8 +8,8 @@ reading and JSONL latency reading, not imported as a dependency.
 
 from __future__ import annotations
 
-import bisect
 import csv
+import heapq
 import json
 import math
 import re
@@ -34,11 +34,30 @@ def _parse_iso(text: str) -> float:
     return datetime.fromisoformat(text).timestamp() if text else 0.0
 
 
-def _percentile(ordered: list[float], pct: float) -> float:
-    if not ordered:
+def _day_epoch(day_yyyymmdd: str, *, utc: bool = False) -> float | None:
+    try:
+        dt = datetime.strptime(day_yyyymmdd, "%Y%m%d")
+    except ValueError:
+        return None
+    return (dt.replace(tzinfo=timezone.utc) if utc else dt).timestamp()
+
+
+def _parse_hms(day_epoch: float | None, run_date: str, timestamp: str, *, utc: bool = False) -> float:
+    if not timestamp:
         return 0.0
-    idx = min(len(ordered) - 1, max(0, math.ceil(pct * len(ordered)) - 1))
-    return ordered[idx]
+    if day_epoch is not None and len(timestamp) >= 8 and timestamp[2] == ":" and timestamp[5] == ":":
+        try:
+            return (
+                day_epoch
+                + int(timestamp[0:2]) * 3600
+                + int(timestamp[3:5]) * 60
+                + float(timestamp[6:])
+            )
+        except ValueError:
+            pass
+    fmt = "%Y%m%d %H:%M:%S.%f" if "." in timestamp else "%Y%m%d %H:%M:%S"
+    dt = datetime.strptime(f"{run_date} {timestamp}", fmt)
+    return (dt.replace(tzinfo=timezone.utc) if utc else dt).timestamp()
 
 
 class TickTraderTradeLogAdapter(LogSourceAdapter):
@@ -61,15 +80,10 @@ class TickTraderTradeLogAdapter(LogSourceAdapter):
         # keeps relative time ordering correct) when the caller has no better
         # source (e.g. the run dir's own `YYYYMMDD`-stamped name).
         self._run_date = run_date or datetime.now().strftime("%Y%m%d")
+        self._day_epoch = _day_epoch(self._run_date)
 
     def _epoch(self, timestamp: str) -> float:
-        if not timestamp:
-            return 0.0
-        # ponytail: some rows omit the fractional-second suffix; fall back to a
-        # whole-second format instead of crashing the whole run-discovery scan.
-        fmt = "%Y%m%d %H:%M:%S.%f" if "." in timestamp else "%Y%m%d %H:%M:%S"
-        dt = datetime.strptime(f"{self._run_date} {timestamp}", fmt)
-        return dt.timestamp()
+        return _parse_hms(self._day_epoch, self._run_date, timestamp)
 
     def parse_line(self, line: bytes, into: ParsedLog) -> None:
         text = line.decode("utf-8", errors="replace").strip()
@@ -170,6 +184,8 @@ class TickTraderOrdersAdapter(LogSourceAdapter):
     ) -> None:
         super().__init__(path, **kwargs)
         self._run_date = run_date
+        self._day_epoch_local = _day_epoch(run_date, utc=False)
+        self._day_epoch_utc = _day_epoch(run_date, utc=True)
         self._fee = fee_per_contract
         self._slot_fees = slot_fees or {}
         self._fills_utc = fills_utc
@@ -187,9 +203,8 @@ class TickTraderOrdersAdapter(LogSourceAdapter):
             self._cash.update(carry["cash"])
 
     def _epoch(self, timestamp: str, *, utc: bool) -> float:
-        fmt = "%Y%m%d %H:%M:%S.%f" if "." in timestamp else "%Y%m%d %H:%M:%S"
-        dt = datetime.strptime(f"{self._run_date} {timestamp}", fmt)
-        return (dt.replace(tzinfo=timezone.utc) if utc else dt).timestamp()
+        day_epoch = self._day_epoch_utc if utc else self._day_epoch_local
+        return _parse_hms(day_epoch, self._run_date, timestamp, utc=utc)
 
     def parse_line(self, line: bytes, into: ParsedLog) -> None:
         # orders.txt runs to hundreds of MB, mostly quote modifies and status
@@ -248,42 +263,129 @@ class TickTraderOrdersAdapter(LogSourceAdapter):
         into.equity.append(EquityPoint(ts=ts, equity=sum(self._realized.values())))
 
 
+_LATENCY_DURATION_RE = re.compile(rb'"duration_ms"\s*:\s*([-\d.eE]+)')
+_LATENCY_TS_RE = re.compile(rb'"ts"\s*:\s*"([^"]+)"')
+LATENCY_BUCKET_SECONDS = 1
+
+
 class TickTraderLatencyAdapter(LogSourceAdapter):
     """Reads a `*_latency.jsonl` file (one raw `duration_ms` sample per line)
-    and emits a running mean/p99/p999 for `channel` on every new sample.
+    and emits a running mean/p99/p999 for `channel`, bucketed to at most one
+    emitted `LatencySample` per wall-clock second (`LATENCY_BUCKET_SECONDS`).
 
-    ponytail: keeps every raw sample in memory (fine for a single trading-day
-    session - tens of thousands of samples, not millions) but inserts each new
-    sample into an already-sorted list (`bisect.insort`) and keeps a running
-    sum, rather than resorting/resumming the full history on every line - a
-    real multi-strategy session's ~32k-sample api_latency.jsonl made the old
-    full-resort-per-line approach take minutes, not the seconds the comment
-    here used to assume.
+    Maintains two min-heaps holding the top 1% (`_p99_heap`) and top 0.1%
+    (`_p999_heap`) of durations seen so far instead of `bisect.insort` into a
+    single contiguous list: `list.insert` is O(N) per line (O(N^2) across a
+    session's hundreds of thousands of `data_latency.jsonl` lines), whereas
+    min-heap maintenance is O(1) for the 99% of samples below p99 and
+    O(log(0.01 N)) for the rest, keeping the exact same order-statistic
+    percentiles (`ordered[ceil(pct * N) - 1]`).
     """
 
     def __init__(self, path: Path, *, channel: str, **kwargs: Any) -> None:
         super().__init__(path, **kwargs)
         self._channel = channel
-        self._durations: list[float] = []
+        self._count: int = 0
         self._sum: float = 0.0
+        self._p99_heap: list[float] = []
+        self._p999_heap: list[float] = []
+        self._pending_bucket: int | None = None
+        self._pending_ts: float = 0.0
+        self._iso_prefix: bytes | None = None
+        self._iso_hour_epoch: float = 0.0
 
-    def parse_line(self, line: bytes, into: ParsedLog) -> None:
-        text = line.strip()
-        if not text:
-            return
-        event: dict[str, Any] = json.loads(text)
-        duration = event.get("duration_ms")
-        if duration is None:
-            return
-        value = float(duration)
-        bisect.insort(self._durations, value)
+    def _fast_parse_iso_bytes(self, ts_bytes: bytes) -> float:
+        if not ts_bytes:
+            return 0.0
+        # Fast path for standard ISO-8601 `YYYY-MM-DDTHH:MM:SS[.fff...][+HH:MM|Z]`:
+        # cache the date + hour + timezone offset epoch and add MM*60 + SS.fff.
+        if len(ts_bytes) >= 19 and ts_bytes[10:11] in (b"T", b" ") and ts_bytes[13:14] == b":" and ts_bytes[16:17] == b":":
+            tz_pos = 19
+            if len(ts_bytes) > 19 and ts_bytes[19:20] == b".":
+                tz_pos = 20
+                while tz_pos < len(ts_bytes) and 48 <= ts_bytes[tz_pos] <= 57:
+                    tz_pos += 1
+            prefix = ts_bytes[:14] + ts_bytes[tz_pos:]
+            if prefix != self._iso_prefix:
+                try:
+                    hour_iso = (ts_bytes[:13] + b":00:00" + ts_bytes[tz_pos:]).decode("ascii")
+                    self._iso_hour_epoch = datetime.fromisoformat(hour_iso).timestamp()
+                    self._iso_prefix = prefix
+                except ValueError:
+                    return _parse_iso(ts_bytes.decode("utf-8", errors="replace"))
+            try:
+                mm = int(ts_bytes[14:16])
+                ss = float(ts_bytes[17:tz_pos])
+                return self._iso_hour_epoch + mm * 60 + ss
+            except ValueError:
+                pass
+        return _parse_iso(ts_bytes.decode("utf-8", errors="replace"))
+
+    def _record_value(self, value: float) -> None:
+        self._count += 1
         self._sum += value
+        n = self._count
+
+        # Exact match for `ordered[min(n - 1, max(0, math.ceil(pct * n) - 1))]`:
+        # the target index `idx` has `k = n - idx` elements >= it, so the root
+        # of a min-heap of the top `k` elements is `ordered[idx]`.
+        k99 = n - min(n - 1, max(0, math.ceil(0.99 * n) - 1))
+        if len(self._p99_heap) < k99:
+            heapq.heappush(self._p99_heap, value)
+        elif value > self._p99_heap[0]:
+            heapq.heapreplace(self._p99_heap, value)
+
+        k999 = n - min(n - 1, max(0, math.ceil(0.999 * n) - 1))
+        if len(self._p999_heap) < k999:
+            heapq.heappush(self._p999_heap, value)
+        elif value > self._p999_heap[0]:
+            heapq.heapreplace(self._p999_heap, value)
+
+    def _flush_pending(self, into: ParsedLog) -> None:
+        if self._pending_bucket is None or self._count == 0:
+            return
         into.add_latency(
             self._channel,
             LatencySample(
-                ts=_parse_iso(event.get("ts", "")),
-                mean=self._sum / len(self._durations),
-                p99=_percentile(self._durations, 0.99),
-                p999=_percentile(self._durations, 0.999),
+                ts=self._pending_ts,
+                mean=self._sum / self._count,
+                p99=self._p99_heap[0],
+                p999=self._p999_heap[0],
             ),
         )
+        self._pending_bucket = None
+
+    def tail(self) -> ParsedLog:
+        self._pending_bucket = None
+        result = super().tail()
+        self._flush_pending(result)
+        return result
+
+    def parse_line(self, line: bytes, into: ParsedLog) -> None:
+        if b'"duration_ms"' not in line:
+            return
+        md = _LATENCY_DURATION_RE.search(line)
+        if md is not None:
+            try:
+                value = float(md.group(1))
+            except ValueError:
+                return
+            mt = _LATENCY_TS_RE.search(line)
+            ts = self._fast_parse_iso_bytes(mt.group(1)) if mt is not None else 0.0
+        else:
+            text = line.strip()
+            if not text:
+                return
+            event: dict[str, Any] = json.loads(text)
+            duration = event.get("duration_ms")
+            if duration is None:
+                return
+            value = float(duration)
+            ts = _parse_iso(event.get("ts", ""))
+
+        bucket = int(ts // LATENCY_BUCKET_SECONDS)
+        if self._pending_bucket is not None and bucket != self._pending_bucket:
+            self._flush_pending(into)
+        self._record_value(value)
+        self._pending_bucket = bucket
+        self._pending_ts = ts
