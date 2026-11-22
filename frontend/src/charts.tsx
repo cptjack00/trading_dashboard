@@ -85,6 +85,15 @@ function baseOptions(
       visible: timeTicksVisible,
       timeVisible: true,
       secondsVisible: false,
+      // lightweight-charts defaults minBarSpacing to 0.5px, which caps a ~1000px
+      // viewport at ~2000 points (~33 minutes of 1-second market ticks) even when
+      // fitContent() is called. Lowering minBarSpacing and fixing both edges lets
+      // fitContent() zoom out to frame a full trading day (~12k 1s points) while
+      // still allowing zoom-in and pan within the day's bounds.
+      minBarSpacing: 0.001,
+      fixLeftEdge: true,
+      fixRightEdge: true,
+      lockVisibleTimeRangeOnResize: true,
       tickMarkFormatter,
     },
     localization: { timeFormatter: formatTime },

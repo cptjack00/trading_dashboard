@@ -391,6 +391,15 @@
 
 ### Fixed
 
+- Market tab and dense time-series charts (`frontend/src/charts.tsx`) now fit the
+  entire trading day in view instead of clamping at a ~30-minute window:
+  `lightweight-charts` defaults `timeScale.minBarSpacing` to `0.5` px, which
+  capped a ~1,000 px viewport to ~2,000 points (~33 minutes of 1-second market
+  ticks) even after `fitContent()`. Lowered `minBarSpacing` to `0.001` and
+  enabled `fixLeftEdge`, `fixRightEdge`, and `lockVisibleTimeRangeOnResize` so
+  full-day 1-second series (~12,000+ points) fit edge-to-edge by default like
+  the PnL chart while preserving zoom-in and pan within the session bounds.
+
 - Market tab now renders full-day price charts across all `rustle` and
   `TickTrader-para` runs (`backend/src/signal_deck/runs.py`,
   `backend/src/signal_deck/live.py`, `backend/src/signal_deck/sources/market_data.py`,
