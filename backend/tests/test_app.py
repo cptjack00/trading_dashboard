@@ -799,6 +799,145 @@ def test_trades_endpoint_filters_by_slot_and_overview_flags_low_fill_runs(settin
     assert [t["slot"] for t in s1] == ["s1", "s1"]
 
 
+def test_claude_compare_endpoint_spawns_and_returns_artifact_link(settings, tmp_path):
+    run_dir = tmp_path / "rustle-runs" / "run-1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(
+        json.dumps(
+            {
+                "run_id": "run-1",
+                "run_type": "live",
+                "state": "live",
+                "started_at": 1763780000.0,
+                "ended_at": None,
+                "config_path": str(tmp_path / "configs" / "prod" / "wall_v1.toml"),
+            }
+        )
+    )
+    (run_dir / "trade_log.jsonl").write_text(_filled_row_json("s1", "09:00:00.000", 1.5) + "\n")
+
+    fake_claude = tmp_path / "fake-claude.sh"
+    fake_claude.write_text(
+        "#!/bin/sh\n"
+        'echo "Published artifact: https://claude.ai/code/artifact/non-private-123"\n'
+    )
+    fake_claude.chmod(fake_claude.stat().st_mode | stat.S_IEXEC)
+
+    settings.rustle_runs_dir = tmp_path / "rustle-runs"
+    settings.rustle_cwd = tmp_path
+    settings.claude_cmd = str(fake_claude)
+
+    client = make_client(settings, tmp_path)
+    login(client)
+
+    resp = client.post("/api/runs/rustle/run-1/claude-compare", json={"window": "auto"})
+    assert resp.status_code == 200
+    assert resp.json()["run_id"] == "run-1"
+
+    def done() -> bool:
+        r = client.get("/api/runs/rustle/run-1/claude-compare")
+        return r.status_code == 200 and r.json()["status"] == "succeeded"
+
+    _wait_until(done)
+    final = client.get("/api/runs/rustle/run-1/claude-compare").json()
+    assert final["artifact_url"] == "https://claude.ai/code/artifact/non-private-123"
+
+
+def test_runs_date_filter_discovers_historical_day_and_rejects_bad_date(settings, tmp_path):
+    rustle_root = tmp_path / "rustle-runs"
+    fri_dir = rustle_root / "live_wall_v1" / "20261120"
+    fri_dir.mkdir(parents=True)
+    fri_log = fri_dir / "trade_log.jsonl"
+    fri_log.write_text(_filled_row_json("s1", "09:00:00.000", 6.5) + "\n")
+    old = time.time() - 5 * 86400
+    os.utime(fri_log, (old, old))
+    settings.rustle_runs_dir = rustle_root
+
+    client = make_client(settings, tmp_path)
+    login(client)
+
+    assert client.get("/api/runs").json() == []
+
+    resp = client.get("/api/runs", params={"date": "2026-11-20"})
+    assert resp.status_code == 200
+    [run] = resp.json()
+    assert run["run_id"] == "live_wall_v1__20261120"
+    assert run["pnl"] == 6.5
+
+    # Detail overview also resolves the historical run
+    ov = client.get("/api/runs/rustle/live_wall_v1__20261120/overview")
+    assert ov.status_code == 200
+    assert ov.json()["pnl"][0]["realized"] == 6.5
+
+    bad = client.get("/api/runs", params={"date": "not-a-date"})
+    assert bad.status_code == 400
+
+
+def test_pnl_reports_endpoints_build_join_and_filter_by_date(settings, tmp_path):
+    rustle_cwd = tmp_path / "rustle"
+    rustle_root = rustle_cwd / "logs"
+    settings.rustle_cwd = rustle_cwd
+    settings.rustle_runs_dir = rustle_root
+    settings.pnl_reports_file = tmp_path / "pnl_reports.json"
+
+    for name in ("wall_v1_live_test11", "wall_v1_live_test12"):
+        cfg = rustle_cwd / "configs" / "prod" / f"{name}.toml"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(
+            'data_dir = "data"\nfrom_date = "20261120"\nto_date = "20261120"\n'
+            '[multi_symbol]\nsymbols = ["41I1GC000"]\n'
+            '[[multi_symbol.slots]]\nslot_label = "s1"\n'
+            '[multi_symbol.slots.config]\nsymbol = "41I1GC000"\n'
+        )
+
+    for folder, ts, pnl in [
+        ("live_wall_v1_live_test11", "09:15:00.000", 2.0),
+        ("bt_wall_v1_live_test11", "09:15:00.000", 2.5),
+        ("live_wall_v1_live_test12", "13:15:00.000", 1.5),
+        ("bt_wall_v1_live_test12", "13:15:00.000", 3.0),
+    ]:
+        d = rustle_root / folder / "20261120"
+        d.mkdir(parents=True)
+        (d / "trade_log.jsonl").write_text(_filled_row_json("s1", ts, pnl) + "\n")
+
+    client = make_client(settings, tmp_path)
+    login(client)
+
+    resp = client.post(
+        "/api/pnl-reports",
+        json={
+            "run_ids": [
+                "live_wall_v1_live_test11__20261120",
+                "live_wall_v1_live_test12__20261120",
+            ],
+            "window": "auto",
+        },
+    )
+    assert resp.status_code == 200
+    report_id = resp.json()["report_id"]
+
+    def done() -> bool:
+        r = client.get(f"/api/pnl-reports/{report_id}")
+        return r.status_code == 200 and r.json()["status"] == "succeeded"
+
+    _wait_until(done)
+    rep = client.get(f"/api/pnl-reports/{report_id}").json()
+    assert rep["summary"]["live"]["pnl"] == 3.5
+    assert rep["summary"]["bt"]["pnl"] == 5.5
+    assert rep["summary"]["gap_live_minus_bt"] == -2.0
+
+    by_date = client.get("/api/pnl-reports", params={"date": "2026-11-20"}).json()
+    assert [r["report_id"] for r in by_date] == [report_id]
+    assert client.get("/api/pnl-reports", params={"date": "2026-11-19"}).json() == []
+
+    del_resp = client.delete(f"/api/pnl-reports/{report_id}")
+    assert del_resp.status_code == 200
+    assert client.get(f"/api/pnl-reports/{report_id}").status_code == 404
+
+
+
+
+
 def test_overview_turns_off_slot_fills_above_the_limit(settings, tmp_path, monkeypatch):
     monkeypatch.setattr("signal_deck.app.SLOT_FILLS_LIMIT", 10)
     _write_run_with_many_trades(tmp_path, count=11)

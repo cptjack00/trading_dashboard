@@ -14,11 +14,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .auth import SESSION_COOKIE, create_session_token, verify_session_token
+from .claude_compare import ClaudeCompareManager
 from .config import Settings
 from .config_discovery import PROJECTS, add_config_root, load_config_roots, scan_configs
 from .live import SLOT_FILLS_LIMIT, TRADE_TAPE_LIMIT, LiveIngestionManager
+from .pnl_report import PnLReportManager
 from .process_control import ProcessRegistry, RunNotFoundError
-from .runs import discover_all_runs
+from .runs import discover_all_runs, normalize_date_filter
 from .sources import sealed
 
 DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
@@ -44,6 +46,17 @@ class StartRunRequest(BaseModel):
     # When config_content is set, also overwrite the saved config file with
     # it (instead of using it for this one run only).
     save_to_source: bool = False
+
+
+class ClaudeCompareRequest(BaseModel):
+    window: str = "auto"
+    compare_with_run_id: str | None = None
+
+
+class CreatePnLReportRequest(BaseModel):
+    run_ids: list[str]
+    window: str = "auto"
+    date: str | None = None
 
 
 def _by_key(mapping: dict) -> dict:
@@ -99,6 +112,19 @@ def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIS
         settings.rustle_cwd, settings.ticktrader_cwd,
     )
     process_registry = ProcessRegistry(settings.process_registry_file, settings.stop_log_file)
+    claude_compare = ClaudeCompareManager(
+        rustle_root=settings.rustle_runs_dir,
+        rustle_cwd=settings.rustle_cwd,
+        claude_cmd=getattr(settings, "claude_cmd", "claude -p"),
+        log_identity=settings.log_identity,
+    )
+    pnl_reports = PnLReportManager(
+        reports_file=getattr(settings, "pnl_reports_file", Path("pnl_reports.json")),
+        rustle_root=settings.rustle_runs_dir,
+        rustle_cwd=settings.rustle_cwd,
+        rustle_backtest_cmd=settings.rustle_backtest_cmd,
+        ticktrader_cwd=settings.ticktrader_cwd,
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -109,6 +135,8 @@ def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIS
     app = FastAPI(title="Signal Deck", lifespan=lifespan)
     app.state.live_manager = live_manager
     app.state.process_registry = process_registry
+    app.state.claude_compare = claude_compare
+    app.state.pnl_reports = pnl_reports
 
     @app.post("/api/login")
     def login(body: LoginRequest, response: Response) -> dict[str, bool]:
@@ -146,12 +174,17 @@ def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIS
         project: str | None = None,
         status: str | None = None,
         q: str | None = None,
+        date: str | None = None,
         limit: int = Query(50, ge=1, le=200),
         offset: int = Query(0, ge=0),
     ) -> list[dict]:
         require_session(request)
         if project is not None and project not in PROJECTS:
             raise HTTPException(status_code=404, detail="unknown project")
+        try:
+            target_date = normalize_date_filter(date)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         # Reconciles tracked runs' liveness on the same cadence the frontend
         # already polls this endpoint at, rather than running a second background loop.
         process_registry.reconcile()
@@ -167,6 +200,7 @@ def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIS
             # runs exist barely changes minute to minute (the frontend polls it
             # every 60s, plus an on-demand manual rescan).
             live_pnl=live_manager.live_pnl_totals(),
+            target_date=target_date,
         )
         if status is not None:
             runs = [r for r in runs if r.status == status]
@@ -328,6 +362,78 @@ def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIS
                 live_manager.unsubscribe(project, run_id, queue)
 
         return StreamingResponse(events(), media_type="text/event-stream")
+
+    @app.post("/api/runs/{project}/{run_id}/claude-compare")
+    def start_claude_compare(
+        project: str,
+        run_id: str,
+        request: Request,
+        body: ClaudeCompareRequest | None = None,
+    ) -> dict:
+        require_session(request)
+        _require_known_project(project)
+        req = body or ClaudeCompareRequest()
+        try:
+            return claude_compare.start_compare(
+                project=project,
+                run_id=run_id,
+                window=req.window,
+                compare_with_run_id=req.compare_with_run_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @app.get("/api/runs/{project}/{run_id}/claude-compare")
+    def get_claude_compare(project: str, run_id: str, request: Request) -> dict:
+        require_session(request)
+        _require_known_project(project)
+        job = claude_compare.get_latest_job(project, run_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="no claude compare job for this run")
+        return job
+
+    @app.get("/api/pnl-reports")
+    def list_pnl_reports(request: Request, date: str | None = None) -> list[dict]:
+        require_session(request)
+        try:
+            return pnl_reports.list_reports(date=date)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/pnl-reports")
+    def create_pnl_report(body: CreatePnLReportRequest, request: Request) -> dict:
+        require_session(request)
+        try:
+            return pnl_reports.create_report(
+                run_ids=body.run_ids,
+                window=body.window,
+                date=body.date,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @app.get("/api/pnl-reports/{report_id}")
+    def get_pnl_report(report_id: str, request: Request) -> dict:
+        require_session(request)
+        rep = pnl_reports.get_report(report_id)
+        if rep is None:
+            raise HTTPException(status_code=404, detail="report not found")
+        return rep
+
+    @app.delete("/api/pnl-reports/{report_id}")
+    def delete_pnl_report(report_id: str, request: Request) -> dict[str, bool]:
+        require_session(request)
+        if not pnl_reports.delete_report(report_id):
+            raise HTTPException(status_code=404, detail="report not found")
+        return {"ok": True}
 
     if frontend_dist.is_dir():
         app.mount("/", StaticFiles(directory=frontend_dist, html=True), name="frontend")

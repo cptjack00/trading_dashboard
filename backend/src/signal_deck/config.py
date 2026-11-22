@@ -79,6 +79,17 @@ class Settings:
                 f"SIGNAL_DECK_LOG_IDENTITY={self.log_identity} is not a readable file"
             )
 
+        # Persistent store for programmatic Live vs Backtest PnL comparison reports
+        # built inside the dashboard.
+        self.pnl_reports_file = Path(
+            os.environ.get("SIGNAL_DECK_PNL_REPORTS_FILE", "pnl_reports.json")
+        )
+
+        # Command prefix to invoke Claude headlessly for `compare-run-pnl` on a
+        # rustle run; defaults to `claude -p`. The prompt is appended as the
+        # final argv token after `shlex.split`.
+        self.claude_cmd = os.environ.get("SIGNAL_DECK_CLAUDE_CMD", "claude -p")
+
 
 def _optional_path(env_var: str) -> Path | None:
     value = os.environ.get(env_var)
