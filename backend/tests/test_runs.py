@@ -527,3 +527,40 @@ def test_run_names_come_from_config_and_folder_date_not_folder_path(tmp_path: Pa
         "backtest-0123456789": "trend_close_1h · 1109-1146",
         "backtest-abcdef0123": "trend_close_1h · 1109-1146 #2",
     }
+
+
+def test_discover_runs_with_target_date_finds_historical_manifestless_and_manifest_runs(tmp_path: Path):
+    from signal_deck.runs import find_run, normalize_date_filter
+
+    assert normalize_date_filter("2026-11-20") == "20261120"
+    assert normalize_date_filter("20261120") == "20261120"
+
+    rustle_root = tmp_path / "rustle-runs"
+    # Historical manifest-less run from Friday 2026-11-20 with old mtime
+    fri_dir = rustle_root / "live_wall_v1" / "20261120"
+    fri_dir.mkdir(parents=True)
+    fri_log = fri_dir / "trade_log.jsonl"
+    fri_log.write_text(_filled_row("s1", "09:00:00.000", 4.25) + "\n")
+    old = time.time() - 5 * 86400
+    os.utime(fri_log, (old, old))
+
+    # Another historical run from Thursday 2026-11-19
+    thu_dir = rustle_root / "live_wall_v1" / "20261119"
+    thu_dir.mkdir(parents=True)
+    thu_log = thu_dir / "trade_log.jsonl"
+    thu_log.write_text(_filled_row("s1", "09:00:00.000", 1.5) + "\n")
+    os.utime(thu_log, (old, old))
+
+    # Default discovery (today only) skips both old manifest-less runs
+    assert discover_all_runs(rustle_root, None) == []
+
+    # Filtering by 2026-11-20 surfaces only Friday's run
+    fri_runs = discover_all_runs(rustle_root, None, target_date="20261120")
+    assert [r.run_id for r in fri_runs] == ["live_wall_v1__20261120"]
+    assert fri_runs[0].pnl == 4.25
+
+    # Direct lookup via find_run works for historical runs regardless of mtime
+    found = find_run(rustle_root, None, "rustle", "live_wall_v1__20261120")
+    assert found is not None
+    assert found[0] == fri_dir
+

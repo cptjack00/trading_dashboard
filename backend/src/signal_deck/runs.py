@@ -203,11 +203,42 @@ def _start_of_today() -> float:
 
 
 _MAX_LIVE_AGE_SECONDS = 24 * 3600
+_DATE_TOKEN_RE = re.compile(r"^\d{8}$")
 
 
-def _is_worth_tracking(run_dir: Path, log_path: Path) -> bool:
-    """A manifest-less run only surfaces if it's from today, or it's under 24h
-    old and still alive.
+def normalize_date_filter(date_str: str | None) -> str | None:
+    """Normalize an optional `YYYY-MM-DD` or `YYYYMMDD` query string into `YYYYMMDD`."""
+    if not date_str:
+        return None
+    cleaned = date_str.strip().replace("-", "")
+    if not _DATE_TOKEN_RE.match(cleaned):
+        raise ValueError(f"invalid date filter {date_str!r}; expected YYYY-MM-DD or YYYYMMDD")
+    return cleaned
+
+
+def run_effective_date(run_dir: Path, manifest: dict) -> str:
+    """Best-effort `YYYYMMDD` date for a run: folder date token (`YYYYMMDD` in
+    `run_dir.name`) if present for manifest-less runs, otherwise the manifest's
+    `started_at` local calendar date."""
+    return ticktrader_run_date(run_dir, manifest)
+
+
+def _matches_date(run_dir: Path, log_path: Path, target_date: str) -> bool:
+    """Whether a manifest-less run belongs to `target_date` (`YYYYMMDD`), checked
+    cheaply via folder name or log mtime before any log parsing."""
+    match = _FOLDER_WHEN_RE.search(run_dir.name)
+    if match is not None:
+        return match.group(1) == target_date
+    try:
+        mtime = log_path.stat().st_mtime
+    except OSError:
+        return False
+    return datetime.fromtimestamp(mtime).strftime("%Y%m%d") == target_date
+
+
+def _is_worth_tracking(run_dir: Path, log_path: Path, *, target_date: str | None = None) -> bool:
+    """A manifest-less run only surfaces if it's from today (or `target_date`
+    when filtering by a specific date), or it's under 24h old and still alive.
 
     A project's runs root can hold months of completed runs (production trade
     logs run tens to hundreds of MB each); without this filter every one of
@@ -223,6 +254,8 @@ def _is_worth_tracking(run_dir: Path, log_path: Path) -> bool:
     `runner.pid` PID happens to get reused days later would resurrect as
     "live" forever.
     """
+    if target_date is not None:
+        return _matches_date(run_dir, log_path, target_date)
     try:
         if log_path.stat().st_mtime >= _start_of_today():
             return True
@@ -233,20 +266,31 @@ def _is_worth_tracking(run_dir: Path, log_path: Path) -> bool:
     return _manifestless_status(run_dir) == "live"
 
 
-def iter_runs(root: Path, project: str, *, cwd: Path | None = None) -> list[tuple[Path, dict]]:
+def iter_runs(
+    root: Path,
+    project: str,
+    *,
+    cwd: Path | None = None,
+    target_date: str | None = None,
+    include_all_dates: bool = False,
+) -> list[tuple[Path, dict]]:
     """(run_dir, manifest) for every run under `root`: manifest-backed
     (`iter_manifests`) plus manifest-less ones discovered by trade-log presence -
-    the latter filtered to today-or-still-live, see `_is_worth_tracking`.
+    the latter filtered to today-or-still-live (or `target_date` when set, or
+    unfiltered when `include_all_dates=True` for direct run-id lookup), see
+    `_is_worth_tracking`.
 
     `cwd`, when given, is that project's independent-collector working
     directory - passed through to `_synthesize_manifest` for its
     manifest-less config_path guess (see there); omitted call sites just
     keep today's behavior (no symbols for manifest-less rustle runs)."""
     pairs = iter_manifests(root)
+    if target_date is not None:
+        pairs = [(d, m) for d, m in pairs if run_effective_date(d, m) == target_date]
     seen_ids = {manifest["run_id"] for _, manifest in pairs}
     log_name = _TRADE_LOG_NAMES[project]
     for run_dir in _find_manifestless_run_dirs(root, log_name):
-        if not _is_worth_tracking(run_dir, run_dir / log_name):
+        if not include_all_dates and not _is_worth_tracking(run_dir, run_dir / log_name, target_date=target_date):
             continue
         manifest = _synthesize_manifest(run_dir, root, project=project, cwd=cwd)
         if manifest["run_id"] in seen_ids:
@@ -328,10 +372,37 @@ def _pnl_or_locked(log_path: Path, adapter) -> list[PnL]:
     return adapter.tail().pnl
 
 
-def discover_rustle_runs(root: Path, *, live_pnl: dict[tuple[str, str], float] | None = None) -> list[RunSummary]:
+# path -> ((size, mtime_ns), pnl). Completed trade logs (rustle trade_log.jsonl,
+# ticktrader trade_log.csv, multi-symbol orders.txt) can run to hundreds of MB
+# across dozens of runs; re-read a file only when its size or mtime changes.
+_log_pnl_cache: dict[Path, tuple[tuple[int, int], float]] = {}
+
+
+def _cached_log_pnl(log_path: Path, make_adapter) -> float:
+    try:
+        st = log_path.stat()
+    except OSError:
+        return 0.0
+    if is_locked(log_path):
+        return 0.0
+    signature = (st.st_size, st.st_mtime_ns)
+    cached = _log_pnl_cache.get(log_path)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    pnl = _latest_pnl_total(_pnl_or_locked(log_path, make_adapter()))
+    _log_pnl_cache[log_path] = (signature, pnl)
+    return pnl
+
+
+def discover_rustle_runs(
+    root: Path,
+    *,
+    live_pnl: dict[tuple[str, str], float] | None = None,
+    target_date: str | None = None,
+) -> list[RunSummary]:
     live_pnl = live_pnl or {}
     summaries = []
-    for run_dir, manifest in iter_runs(root, "rustle"):
+    for run_dir, manifest in iter_runs(root, "rustle", target_date=target_date):
         run_id = manifest["run_id"]
         cached_pnl = live_pnl.get(("rustle", run_id))
         if cached_pnl is not None:
@@ -339,8 +410,12 @@ def discover_rustle_runs(root: Path, *, live_pnl: dict[tuple[str, str], float] |
         else:
             log_path = run_dir / "trade_log.jsonl"
             config_path = manifest.get("config_path")
-            adapter = RustleAdapter(log_path, config_path=Path(config_path) if config_path else None)
-            pnl_total = _latest_pnl_total(_pnl_or_locked(log_path, adapter))
+            pnl_total = _cached_log_pnl(
+                log_path,
+                lambda lp=log_path, cp=config_path: RustleAdapter(
+                    lp, config_path=Path(cp) if cp else None
+                ),
+            )
         summaries.append(
             RunSummary(
                 run_id=run_id,
@@ -410,8 +485,10 @@ def ticktrader_run_date(run_dir: Path, manifest: dict) -> str:
 
 
 def _ticktrader_pnl(log_path: Path, run_date: str) -> float:
-    adapter = TickTraderTradeLogAdapter(log_path, symbol="", run_date=run_date)
-    return _latest_pnl_total(_pnl_or_locked(log_path, adapter))
+    return _cached_log_pnl(
+        log_path,
+        lambda lp=log_path, rd=run_date: TickTraderTradeLogAdapter(lp, symbol="", run_date=rd),
+    )
 
 
 def _load_toml(path: Path) -> dict:
@@ -501,9 +578,14 @@ def _ticktrader_orders_pnl(orders_path: Path, manifest: dict) -> float:
     return pnl
 
 
-def discover_ticktrader_runs(root: Path, *, live_pnl: dict[tuple[str, str], float] | None = None) -> list[RunSummary]:
+def discover_ticktrader_runs(
+    root: Path,
+    *,
+    live_pnl: dict[tuple[str, str], float] | None = None,
+    target_date: str | None = None,
+) -> list[RunSummary]:
     live_pnl = live_pnl or {}
-    pairs = iter_runs(root, "ticktrader")
+    pairs = iter_runs(root, "ticktrader", target_date=target_date)
     children_by_parent = _group_ticktrader_children([run_dir for run_dir, _ in pairs])
     child_dirs = {child for kids in children_by_parent.values() for child in kids}
 
@@ -543,12 +625,13 @@ def discover_all_runs(
     ticktrader_root: Path | None,
     *,
     live_pnl: dict[tuple[str, str], float] | None = None,
+    target_date: str | None = None,
 ) -> list[RunSummary]:
     runs: list[RunSummary] = []
     if rustle_root is not None:
-        runs.extend(discover_rustle_runs(rustle_root, live_pnl=live_pnl))
+        runs.extend(discover_rustle_runs(rustle_root, live_pnl=live_pnl, target_date=target_date))
     if ticktrader_root is not None:
-        runs.extend(discover_ticktrader_runs(ticktrader_root, live_pnl=live_pnl))
+        runs.extend(discover_ticktrader_runs(ticktrader_root, live_pnl=live_pnl, target_date=target_date))
     return _dedupe_names(runs)
 
 
@@ -564,9 +647,24 @@ def find_run(
     endpoints that need the underlying log path rather than a `RunSummary`.
     """
     root = {"rustle": rustle_root, "ticktrader": ticktrader_root}.get(project)
-    if root is None:
+    if root is None or not root.is_dir():
         return None
-    for run_dir, manifest in iter_runs(root, project, cwd=cwd):
+    # Fast path: `run_id` is almost always either a direct child directory name
+    # or `relative_path.replace("/", "__")` for manifest-less nested runs.
+    # Resolve directly to avoid walking every historical run directory on disk.
+    log_name = _TRADE_LOG_NAMES.get(project)
+    if log_name and ".." not in run_id:
+        for candidate in (root / run_id, root / run_id.replace("__", "/")):
+            if not candidate.is_dir():
+                continue
+            manifest = _load_manifest(candidate)
+            if manifest is not None and manifest.get("run_id") == run_id:
+                return candidate, manifest
+            if manifest is None and (candidate / log_name).is_file():
+                synth = _synthesize_manifest(candidate, root, project=project, cwd=cwd)
+                if synth["run_id"] == run_id:
+                    return candidate, synth
+    for run_dir, manifest in iter_runs(root, project, cwd=cwd, include_all_dates=True):
         if manifest["run_id"] == run_id:
             return run_dir, manifest
     return None
