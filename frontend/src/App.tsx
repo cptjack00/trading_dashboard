@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type CSSProperties } from 'react'
+import { ArtifactsPanel, ArtifactView, type ArtifactItem } from './Artifacts'
 import ConfigRoots from './ConfigRoots'
 import NewRun from './NewRun'
-import { PnLReportsPanel, PnLReportView, type PnLReport } from './PnLReports'
+import type { PnLReport } from './PnLReports'
 import RunComparison from './RunComparison'
 import RunList, { useRuns, type Run, type RunStatus } from './RunList'
 import RunOverview from './RunOverview'
@@ -78,6 +79,11 @@ const RAIL_WIDTH_STORAGE_KEY = 'signal_deck_rail_width'
 const RAIL_DEFAULT_WIDTH = 340
 const RAIL_MIN_WIDTH = 240
 const RAIL_MAX_WIDTH = 720
+const MOBILE_BREAKPOINT_PX = 720
+
+function isMobileViewport(): boolean {
+  return typeof window !== 'undefined' && window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT_PX}px)`).matches
+}
 
 function clampRailWidth(w: number): number {
   return Math.min(RAIL_MAX_WIDTH, Math.max(RAIL_MIN_WIDTH, Math.round(w)))
@@ -142,8 +148,9 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
   const [compareMode, setCompareMode] = useState(false)
   const [compareSelection, setCompareSelection] = useState<Run[]>([])
   const [comparing, setComparing] = useState<Run[] | null>(null)
-  const [railMode, setRailMode] = useState<'runs' | 'reports'>('runs')
-  const [activeReport, setActiveReport] = useState<PnLReport | null>(null)
+  const [railMode, setRailMode] = useState<'runs' | 'artifacts'>('runs')
+  const [activeArtifact, setActiveArtifact] = useState<ArtifactItem | null>(null)
+  const [artifactRefresh, setArtifactRefresh] = useState(0)
   const [showConfigRoots, setShowConfigRoots] = useState(false)
   const [showNewRun, setShowNewRun] = useState(false)
   const [railCollapsed, setRailCollapsed] = useState(false)
@@ -200,18 +207,39 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
 
   function selectRun(run: Run) {
     setComparing(null)
-    setActiveReport(null)
+    setActiveArtifact(null)
     setSelectedKey(runKey(run))
+    if (isMobileViewport()) setRailCollapsed(true)
+  }
+
+  function openArtifact(artifact: ArtifactItem) {
+    setComparing(null)
+    setActiveArtifact(artifact)
+    if (isMobileViewport()) setRailCollapsed(true)
   }
 
   function openReport(report: PnLReport) {
     setComparing(null)
-    setActiveReport(report)
+    setActiveArtifact({
+      artifact_id: report.report_id,
+      kind: 'pnl_report',
+      title: report.title,
+      date: report.date,
+      tags: ['pnl-compare'],
+      summary: '',
+      metric: '',
+      status: report.status,
+      created_at: report.created_at,
+      pnl_report: report,
+    })
+    if (isMobileViewport()) setRailCollapsed(true)
   }
 
-  async function handleDeleteReport(reportId: string) {
-    await fetch(`/api/pnl-reports/${reportId}`, { method: 'DELETE' })
-    setActiveReport(null)
+  async function handleDeleteArtifact(artifactId: string) {
+    await fetch(`/api/artifacts/${encodeURIComponent(artifactId)}`, { method: 'DELETE' })
+    setActiveArtifact(null)
+    setArtifactRefresh((n) => n + 1)
+    if (isMobileViewport() && !selectedKey) setRailCollapsed(false)
   }
 
   function toggleCompareSelection(run: Run) {
@@ -232,12 +260,14 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
     onLoggedOut()
   }
 
+  const hasStageContent = Boolean(activeArtifact || comparing || selectedRun)
+
   return (
     <div className="shell">
       <Topstrip runs={runsForDisplay} />
-      <div className="workspace">
+      <div className={`workspace${hasStageContent ? ' has-stage-content' : ''}${railCollapsed ? ' rail-is-collapsed' : ''}`}>
         {!railCollapsed && (
-          <aside className="rail" style={{ width: `${railWidth}px` }}>
+          <aside className="rail" style={{ '--rail-width': `${railWidth}px` } as CSSProperties}>
             <div
               className={`rail-resizer${isResizingRail ? ' active' : ''}`}
               onPointerDown={startRailResize}
@@ -259,14 +289,18 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
                   Runs
                 </button>
                 <button
-                  className={`rail-mode-btn${railMode === 'reports' ? ' on' : ''}`}
-                  onClick={() => setRailMode('reports')}
+                  className={`rail-mode-btn${railMode === 'artifacts' ? ' on' : ''}`}
+                  onClick={() => setRailMode('artifacts')}
                 >
-                  PnL Reports
+                  Artifacts
                 </button>
               </div>
               <div className="rail-actions">
-                <button className="new-run-btn" onClick={refreshRuns} title="Rescan runs now">
+                <button
+                  className="new-run-btn"
+                  onClick={() => (railMode === 'artifacts' ? setArtifactRefresh((n) => n + 1) : refreshRuns())}
+                  title={railMode === 'artifacts' ? 'Refresh artifacts' : 'Rescan runs now'}
+                >
                   ⟳ Rescan
                 </button>
                 {railMode === 'runs' && (
@@ -283,73 +317,71 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
               </div>
             </div>
             {railMode === 'runs' && (
-              <div className="rail-tabs">
-                <button className={`rail-tab${runProject === '' ? ' on' : ''}`} onClick={() => setRunProject('')}>
-                  All
-                </button>
-                {RUN_PROJECTS.map((project) => (
-                  <button
-                    key={project}
-                    className={`rail-tab ${project}${runProject === project ? ' on' : ''}`}
-                    onClick={() => setRunProject(project)}
-                  >
-                    {project}
+              <>
+                <div className="rail-tabs">
+                  <button className={`rail-tab${runProject === '' ? ' on' : ''}`} onClick={() => setRunProject('')}>
+                    All
                   </button>
-                ))}
-              </div>
-            )}
-            <div className="rail-filters">
-              <div className="date-filter-row">
-                <button
-                  type="button"
-                  className="date-step-btn"
-                  onClick={() => setRunDate((d) => shiftDate(d, -1))}
-                  title="Previous day"
-                >
-                  ‹
-                </button>
-                <input
-                  type="date"
-                  aria-label="Filter by date"
-                  value={runDate}
-                  onChange={(e) => setRunDate(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="date-step-btn"
-                  onClick={() => setRunDate((d) => shiftDate(d, 1))}
-                  title="Next day"
-                >
-                  ›
-                </button>
-              </div>
-              <div className="date-quick-pills">
-                <button
-                  type="button"
-                  className={`pill-btn${runDate === '' ? ' on' : ''}`}
-                  onClick={() => setRunDate('')}
-                  title="Default view (today & active live runs)"
-                >
-                  Today / Live
-                </button>
-                <button
-                  type="button"
-                  className={`pill-btn${runDate === shiftDate(toLocalIsoDate(new Date()), -1) ? ' on' : ''}`}
-                  onClick={() => setRunDate(shiftDate(toLocalIsoDate(new Date()), -1))}
-                >
-                  Yesterday
-                </button>
-                <button
-                  type="button"
-                  className={`pill-btn${runDate === lastFridayIsoDate() ? ' on' : ''}`}
-                  onClick={() => setRunDate(lastFridayIsoDate())}
-                  title="Jump to most recent Friday trading session"
-                >
-                  Last Fri
-                </button>
-              </div>
-              {railMode === 'runs' && (
-                <>
+                  {RUN_PROJECTS.map((project) => (
+                    <button
+                      key={project}
+                      className={`rail-tab ${project}${runProject === project ? ' on' : ''}`}
+                      onClick={() => setRunProject(project)}
+                    >
+                      {project}
+                    </button>
+                  ))}
+                </div>
+                <div className="rail-filters">
+                  <div className="date-filter-row">
+                    <button
+                      type="button"
+                      className="date-step-btn"
+                      onClick={() => setRunDate((d) => shiftDate(d, -1))}
+                      title="Previous day"
+                    >
+                      ‹
+                    </button>
+                    <input
+                      type="date"
+                      aria-label="Filter by date"
+                      value={runDate}
+                      onChange={(e) => setRunDate(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="date-step-btn"
+                      onClick={() => setRunDate((d) => shiftDate(d, 1))}
+                      title="Next day"
+                    >
+                      ›
+                    </button>
+                  </div>
+                  <div className="date-quick-pills">
+                    <button
+                      type="button"
+                      className={`pill-btn${runDate === '' ? ' on' : ''}`}
+                      onClick={() => setRunDate('')}
+                      title="Default view (today & active live runs)"
+                    >
+                      Today / Live
+                    </button>
+                    <button
+                      type="button"
+                      className={`pill-btn${runDate === shiftDate(toLocalIsoDate(new Date()), -1) ? ' on' : ''}`}
+                      onClick={() => setRunDate(shiftDate(toLocalIsoDate(new Date()), -1))}
+                    >
+                      Yesterday
+                    </button>
+                    <button
+                      type="button"
+                      className={`pill-btn${runDate === lastFridayIsoDate() ? ' on' : ''}`}
+                      onClick={() => setRunDate(lastFridayIsoDate())}
+                      title="Jump to most recent Friday trading session"
+                    >
+                      Last Fri
+                    </button>
+                  </div>
                   <input
                     type="search"
                     placeholder="Search run id…"
@@ -364,14 +396,16 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
                     <option value="backtest">Backtest</option>
                     <option value="unknown">Unknown</option>
                   </select>
-                </>
-              )}
-            </div>
-            {railMode === 'reports' ? (
-              <PnLReportsPanel
-                dateFilter={runDate}
+                </div>
+              </>
+            )}
+            {railMode === 'artifacts' ? (
+              <ArtifactsPanel
                 rustleRuns={runsForDisplay}
-                onSelectReport={openReport}
+                activeArtifactId={activeArtifact?.artifact_id}
+                refreshToken={artifactRefresh}
+                onSelectArtifact={openArtifact}
+                onSelectPnLReport={openReport}
               />
             ) : (
               <>
@@ -395,8 +429,9 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
                       className="btn-mini go"
                       disabled={compareSelection.length < 2}
                       onClick={() => {
-                        setActiveReport(null)
+                        setActiveArtifact(null)
                         setComparing(compareSelection)
+                        if (isMobileViewport()) setRailCollapsed(true)
                       }}
                     >
                       Compare
@@ -421,15 +456,19 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
         <main className="stage">
           {railCollapsed && (
             <button className="rail-expand" onClick={() => setRailCollapsed(false)} title="Expand panel">
-              ⟩⟩
+              <span>⟩⟩</span>
+              <span className="rail-expand-label">{railMode === 'artifacts' ? 'Artifacts' : 'Runs'}</span>
             </button>
           )}
-          {activeReport ? (
-            <PnLReportView
-              key={activeReport.report_id}
-              report={activeReport}
-              onBack={() => setActiveReport(null)}
-              onDelete={handleDeleteReport}
+          {activeArtifact ? (
+            <ArtifactView
+              key={activeArtifact.artifact_id}
+              artifact={activeArtifact}
+              onBack={() => {
+                setActiveArtifact(null)
+                if (isMobileViewport() && !selectedKey) setRailCollapsed(false)
+              }}
+              onDelete={handleDeleteArtifact}
             />
           ) : comparing ? (
             <RunComparison
@@ -438,6 +477,7 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
               onBack={() => {
                 setComparing(null)
                 exitCompareMode()
+                if (isMobileViewport() && !selectedKey) setRailCollapsed(false)
               }}
             />
           ) : selectedRun ? (
@@ -448,7 +488,7 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
               onOpenReport={openReport}
             />
           ) : (
-            <p className="scope-empty">Select a run from the left, or start a new one.</p>
+            <p className="scope-empty">Select a run, or start a new one.</p>
           )}
         </main>
       </div>

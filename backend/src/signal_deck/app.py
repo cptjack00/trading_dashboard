@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .artifacts import ArtifactStore
 from .auth import SESSION_COOKIE, create_session_token, verify_session_token
 from .claude_compare import ClaudeCompareManager
 from .config import Settings
@@ -57,6 +58,16 @@ class CreatePnLReportRequest(BaseModel):
     run_ids: list[str]
     window: str = "auto"
     date: str | None = None
+
+
+class CreateArtifactRequest(BaseModel):
+    title: str
+    content: str
+    kind: str = "research"
+    date: str | None = None
+    tags: list[str] = []
+    summary: str = ""
+    metric: str = ""
 
 
 def _by_key(mapping: dict) -> dict:
@@ -125,6 +136,10 @@ def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIS
         rustle_backtest_cmd=settings.rustle_backtest_cmd,
         ticktrader_cwd=settings.ticktrader_cwd,
     )
+    artifacts_store = ArtifactStore(
+        artifacts_dir=getattr(settings, "artifacts_dir", Path("artifacts")),
+        pnl_reports=pnl_reports,
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -137,6 +152,7 @@ def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIS
     app.state.process_registry = process_registry
     app.state.claude_compare = claude_compare
     app.state.pnl_reports = pnl_reports
+    app.state.artifacts_store = artifacts_store
 
     @app.post("/api/login")
     def login(body: LoginRequest, response: Response) -> dict[str, bool]:
@@ -441,6 +457,48 @@ def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIS
         require_session(request)
         if not pnl_reports.delete_report(report_id):
             raise HTTPException(status_code=404, detail="report not found")
+        return {"ok": True}
+
+    @app.get("/api/artifacts")
+    def list_artifacts(
+        request: Request,
+        kind: str | None = None,
+        q: str | None = None,
+        tag: str | None = None,
+        date: str | None = None,
+    ) -> dict:
+        require_session(request)
+        return artifacts_store.list_artifacts(kind=kind, q=q, tag=tag, date=date)
+
+    @app.get("/api/artifacts/{artifact_id}")
+    def get_artifact(artifact_id: str, request: Request) -> dict:
+        require_session(request)
+        item = artifacts_store.get_artifact(artifact_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="artifact not found")
+        return item
+
+    @app.post("/api/artifacts")
+    def create_artifact(body: CreateArtifactRequest, request: Request) -> dict:
+        require_session(request)
+        try:
+            return artifacts_store.create_artifact(
+                title=body.title,
+                content=body.content,
+                kind=body.kind,
+                date=body.date,
+                tags=body.tags,
+                summary=body.summary,
+                metric=body.metric,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.delete("/api/artifacts/{artifact_id}")
+    def delete_artifact(artifact_id: str, request: Request) -> dict[str, bool]:
+        require_session(request)
+        if not artifacts_store.delete_artifact(artifact_id):
+            raise HTTPException(status_code=404, detail="artifact not found")
         return {"ok": True}
 
     if frontend_dist.is_dir():

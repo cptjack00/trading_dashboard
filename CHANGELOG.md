@@ -391,6 +391,24 @@
 
 ### Fixed
 
+- Mobile responsive layout (`frontend/src/App.tsx`, `frontend/src/index.css`,
+  `frontend/src/Artifacts.tsx`):
+  - Replaced the inline `width: ${railWidth}px` on `<aside className="rail">`
+    with a `--rail-width` CSS custom property so the `@media (max-width: 720px)`
+    full-width rule (`width: 100%`) is no longer overridden on mobile screens.
+  - Removed the `max-height: 300px` cap on `.rail` at mobile widths (which
+    squashed the runs/artifacts list to 0 px height beneath the filter chrome)
+    and hid the desktop `.rail-resizer` handle.
+  - Moved `.rail-collapse` inline inside `.rail-head` on mobile (instead of
+    floating at `right: -13px`), auto-collapsed the rail upon selecting a run,
+    artifact, PnL report, or comparison on mobile viewports, and rendered
+    `.rail-expand` inline with a `Runs`/`Artifacts` label so it never overlaps
+    the stage header.
+  - Compacted `.topstrip` into a single 2-column row on mobile, made `.tabbar`
+    horizontally scrollable, tightened `.kpi-strip` to 2 columns on narrow
+    screens, and lowered `ArtifactChart`'s minimum canvas width from `320px` to
+    `240px` so charts fit inside mobile panels without clipping.
+
 - Market tab and dense time-series charts (`frontend/src/charts.tsx`) now fit the
   entire trading day in view instead of clamping at a ~30-minute window:
   `lightweight-charts` defaults `timeScale.minBarSpacing` to `0.5` px, which

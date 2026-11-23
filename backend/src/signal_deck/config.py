@@ -85,6 +85,12 @@ class Settings:
             os.environ.get("SIGNAL_DECK_PNL_REPORTS_FILE", "pnl_reports.json")
         )
 
+        # Directory storing markdown research notes & strategy reports surfaced
+        # in the unified Artifacts view alongside PnL comparison reports.
+        self.artifacts_dir = Path(
+            os.environ.get("SIGNAL_DECK_ARTIFACTS_DIR", "artifacts")
+        )
+
         # Command prefix to invoke Claude headlessly for `compare-run-pnl` on a
         # rustle run; defaults to `claude -p`. The prompt is appended as the
         # final argv token after `shlex.split`.

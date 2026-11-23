@@ -163,7 +163,7 @@ select:focus-visible {
 .shell {
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
+  min-height: 100svh;
 }
 
 /* ---------- top strip ---------- */
@@ -249,8 +249,12 @@ select:focus-visible {
   padding: 6px 8px;
 }
 
+.rail-expand-label {
+  display: none;
+}
+
 .rail {
-  width: 340px;
+  width: var(--rail-width, 340px);
   min-width: 240px;
   max-width: 720px;
   flex: none;
@@ -1725,6 +1729,228 @@ body.is-resizing-rail {
   background: var(--ember);
 }
 
+/* ---- Artifacts panel & document viewer ---- */
+.artifacts-rail {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.artifact-ticket {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.artifact-ticket-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.artifact-ticket-top .ticket-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.artifact-ticket-top .ticket-pnl {
+  white-space: nowrap;
+}
+
+.artifact-ticket-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding-left: 15px;
+  min-width: 0;
+}
+
+.artifact-ticket-meta .chip {
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.artifact-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.artifact-filter-row > select,
+.artifact-filter-row > input {
+  flex: 1;
+  min-width: 0;
+}
+
+.artifact-quick-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.artifact-quick-actions > button {
+  flex: 1;
+}
+
+.artifact-textarea {
+  width: 100%;
+  background: var(--void);
+  color: var(--ink);
+  border: 1px solid var(--hairline);
+  border-radius: 3px;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.artifact-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.artifact-md {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.artifact-h1 {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 4px 0 0;
+}
+
+.artifact-h2 {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 8px 0 0;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.artifact-h3 {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-dim);
+  margin: 4px 0 0;
+}
+
+.artifact-p {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--ink);
+  margin: 0;
+}
+
+.artifact-list {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.artifact-code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: var(--panel);
+  border: 1px solid var(--hairline);
+  border-radius: 3px;
+  padding: 1px 5px;
+  color: var(--phosphor);
+}
+
+.artifact-pre {
+  background: var(--panel);
+  border: 1px solid var(--hairline);
+  border-radius: 3px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.artifact-quote {
+  margin: 0;
+  padding: 10px 14px;
+  border-left: 3px solid var(--phosphor);
+  background: var(--panel);
+  border-radius: 0 3px 3px 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.artifact-quote p {
+  margin: 0;
+}
+
+.artifact-hr {
+  border: none;
+  border-top: 1px solid var(--hairline);
+  margin: 4px 0;
+}
+
+.artifact-chart-panel {
+  overflow: hidden;
+}
+
+.artifact-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 8px 14px 4px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.artifact-legend-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: none;
+  padding: 2px 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.artifact-legend-btn.off {
+  opacity: 0.35;
+}
+
+.artifact-legend-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.artifact-chart-wrap {
+  padding: 8px 10px 10px;
+}
+
+.artifact-chart-wrap canvas {
+  display: block;
+  max-width: 100%;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pulse-dot.live,
   .ticket-status.live,
@@ -1734,17 +1960,130 @@ body.is-resizing-rail {
 }
 
 @media (max-width: 720px) {
+  .topstrip {
+    flex-wrap: nowrap;
+  }
+  .channel {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .channel-name {
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .channel-meta {
+    font-size: 10.5px;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
   .workspace {
     flex-direction: column;
   }
+  .workspace:not(.has-stage-content):not(.rail-is-collapsed) .stage {
+    display: none;
+  }
+  .workspace:not(.has-stage-content):not(.rail-is-collapsed) .rail {
+    flex: 1;
+  }
+
   .rail {
     width: 100%;
+    min-width: 0;
+    max-width: none;
+    max-height: none;
     border-right: none;
     border-bottom: 1px solid var(--hairline);
-    max-height: 300px;
   }
+  .rail-resizer {
+    display: none;
+  }
+  .rail-head {
+    flex-wrap: wrap;
+    padding: 12px;
+  }
+  .rail-collapse {
+    position: static;
+    transform: none;
+    right: auto;
+    top: auto;
+    order: 10;
+    padding: 5px 8px;
+  }
+  .rail-actions {
+    margin-left: auto;
+  }
+  .rail-tabs,
+  .rail-filters {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .rail-foot {
+    padding: 10px 12px 12px;
+  }
+  .artifacts-rail {
+    overflow: visible;
+  }
+  .rail .run-list {
+    min-height: 120px;
+  }
+  .workspace.has-stage-content .rail .run-list {
+    max-height: 45dvh;
+  }
+
+  .rail-expand {
+    position: static;
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px;
+  }
+  .rail-expand-label {
+    display: inline;
+  }
+
   .stage {
-    padding: 16px 14px 32px;
+    padding: 14px 12px 28px;
+    overflow-y: visible;
+  }
+  .stage-title {
+    font-size: 16px;
+    word-break: break-word;
+  }
+  .tabbar {
+    gap: 14px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .tabbtn {
+    white-space: nowrap;
+    flex: none;
+  }
+  .kpi-strip {
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    gap: 8px;
+  }
+  .kpi-value {
+    font-size: 17px;
+  }
+  .tape-controls {
+    width: 100%;
+  }
+  .tape-search {
+    flex: 1 1 140px;
+    width: 100%;
+  }
+  .claude-window-input {
+    width: 100%;
+    max-width: 195px;
+  }
+  .modal-backdrop {
+    padding: 12px;
   }
 }
 
