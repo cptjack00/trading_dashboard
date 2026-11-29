@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import ClaudeCompareControl from './ClaudeCompare'
+import CopyLinkButton from './CopyLinkButton'
 import type { PnLReport } from './PnLReports'
+import type { RunTab } from './routes'
 import type { Run } from './RunList'
 import RunPerformance from './RunPerformance'
 import RunMarket from './RunMarket'
@@ -284,10 +286,14 @@ function StopButton({ project, runId }: { project: string; runId: string }) {
 
 export default function RunOverview({
   run,
+  initialTab = 'overview',
+  onTabChange,
   onLivePnl,
   onOpenReport,
 }: {
   run: Run
+  initialTab?: RunTab
+  onTabChange?: (tab: RunTab) => void
   // Total pnl (realized+unrealized across all slots), pushed on every SSE
   // update so the run list can show it without waiting on its own 60s poll -
   // mirrors live.py's `live_pnl_totals`. `null` on unmount/no-longer-live so
@@ -296,9 +302,14 @@ export default function RunOverview({
   onOpenReport?: (report: PnLReport) => void
 }) {
   const [overview, setOverview] = useState<Overview | null>(null)
-  const [tab, setTab] = useState<Tab>('overview')
+  const [tab, setTab] = useState<Tab>(initialTab)
   const [marketLoaded, setMarketLoaded] = useState(false)
   const [marketLoading, setMarketLoading] = useState(false)
+
+  function selectTab(next: Tab) {
+    setTab(next)
+    onTabChange?.(next)
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -467,6 +478,7 @@ export default function RunOverview({
           <span className={`badge ${status}`}>{status.toUpperCase()}</span>
         </div>
         <div className="action-actions">
+          <CopyLinkButton />
           {run.project === 'rustle' && (
             <ClaudeCompareControl project={run.project} runId={run.run_id} onOpenReport={onOpenReport} />
           )}
@@ -476,7 +488,7 @@ export default function RunOverview({
 
       <nav className="tabbar">
         {visibleTabs.map(({ key, label }) => (
-          <button key={key} className={`tabbtn${tab === key ? ' active' : ''}`} onClick={() => setTab(key)}>
+          <button key={key} className={`tabbtn${tab === key ? ' active' : ''}`} onClick={() => selectTab(key)}>
             {label}
           </button>
         ))}

@@ -64,6 +64,27 @@ def test_frontend_shell_served(settings, tmp_path):
     assert "shell" in resp.text
 
 
+def test_frontend_spa_deep_links_serve_index_html(settings, tmp_path):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html>shell</html>")
+    (dist / "favicon.svg").write_text("<svg/>")
+    app = create_app(settings, frontend_dist=dist)
+    client = TestClient(app)
+
+    for path in ("/artifacts", "/artifacts/2026-11-23-report", "/runs/rustle/live_demo"):
+        resp = client.get(path)
+        assert resp.status_code == 200
+        assert "shell" in resp.text
+
+    fav = client.get("/favicon.svg")
+    assert fav.status_code == 200
+    assert "<svg/>" in fav.text
+
+    missing_api = client.get("/api/does-not-exist")
+    assert missing_api.status_code == 404
+
+
 def test_runs_requires_session(settings, tmp_path):
     client = make_client(settings, tmp_path)
     resp = client.get("/api/runs")

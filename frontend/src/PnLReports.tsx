@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import CopyLinkButton from './CopyLinkButton'
 import type { Run } from './RunList'
 import { StepChart } from './charts'
 
@@ -159,6 +160,7 @@ export function PnLReportView({
           </span>
         </div>
         <div className="action-actions">
+          <CopyLinkButton />
           {onDelete && (
             <button
               className="action-btn stop"

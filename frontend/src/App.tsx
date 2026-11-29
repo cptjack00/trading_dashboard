@@ -7,6 +7,7 @@ import RunComparison from './RunComparison'
 import RunList, { useRuns, type Run, type RunStatus } from './RunList'
 import RunOverview from './RunOverview'
 import Topstrip from './Topstrip'
+import { parseRoute, pushRoute, replaceRoute, type AppRoute, type RunTab } from './routes'
 
 function runKey(run: Run): string {
   return `${run.project}-${run.run_id}`
@@ -124,6 +125,7 @@ function lastFridayIsoDate(): string {
 }
 
 function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
+  const [route, setRoute] = useState<AppRoute>(() => parseRoute(window.location.pathname, window.location.search))
   const [runDate, setRunDate] = useState('')
   // Unscoped by the rail's own project/status/query filters, so the topstrip
   // totals and an already-open run selection stay correct (and don't vanish)
@@ -140,7 +142,9 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
     loadMore,
     refresh: refreshRailRuns,
   } = useRuns({ project: runProject, status: runStatus, q: debouncedRunQuery, date: runDate })
-  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [selectedKey, setSelectedKey] = useState<string | null>(() =>
+    route.view === 'run' ? `${route.project}-${route.runId}` : null,
+  )
   // Total pnl for whichever run's Overview is currently open, pushed live off
   // its SSE stream - overrides that one run's poll-derived `pnl` so the rail
   // doesn't sit on a stale number for up to 60s while its own tab is live.
@@ -148,14 +152,78 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
   const [compareMode, setCompareMode] = useState(false)
   const [compareSelection, setCompareSelection] = useState<Run[]>([])
   const [comparing, setComparing] = useState<Run[] | null>(null)
-  const [railMode, setRailMode] = useState<'runs' | 'artifacts'>('runs')
+  const [railMode, setRailMode] = useState<'runs' | 'artifacts'>(() =>
+    route.view === 'artifacts' || route.view === 'artifact' ? 'artifacts' : 'runs',
+  )
   const [activeArtifact, setActiveArtifact] = useState<ArtifactItem | null>(null)
+  const [artifactRouteError, setArtifactRouteError] = useState<string | null>(null)
   const [artifactRefresh, setArtifactRefresh] = useState(0)
   const [showConfigRoots, setShowConfigRoots] = useState(false)
   const [showNewRun, setShowNewRun] = useState(false)
-  const [railCollapsed, setRailCollapsed] = useState(false)
+  const [railCollapsed, setRailCollapsed] = useState<boolean>(
+    () => isMobileViewport() && (route.view === 'artifact' || route.view === 'run'),
+  )
   const [railWidth, setRailWidth] = useState<number>(loadInitialRailWidth)
   const [isResizingRail, setIsResizingRail] = useState(false)
+
+  useEffect(() => {
+    function onPopState() {
+      const next = parseRoute(window.location.pathname, window.location.search)
+      setRoute(next)
+      setComparing(null)
+      setArtifactRouteError(null)
+      if (next.view === 'runs') {
+        setRailMode('runs')
+        setSelectedKey(null)
+        setActiveArtifact(null)
+        if (isMobileViewport()) setRailCollapsed(false)
+      } else if (next.view === 'artifacts') {
+        setRailMode('artifacts')
+        setSelectedKey(null)
+        setActiveArtifact(null)
+        if (isMobileViewport()) setRailCollapsed(false)
+      } else if (next.view === 'artifact') {
+        setRailMode('artifacts')
+        setSelectedKey(null)
+        if (isMobileViewport()) setRailCollapsed(true)
+      } else if (next.view === 'run') {
+        setRailMode('runs')
+        setActiveArtifact(null)
+        setSelectedKey(`${next.project}-${next.runId}`)
+        if (isMobileViewport()) setRailCollapsed(true)
+      }
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+
+  // Resolve direct deep-links to `/artifacts/:artifactId` (e.g. shared URLs or reload).
+  useEffect(() => {
+    if (route.view !== 'artifact') return
+    if (activeArtifact?.artifact_id === route.artifactId) return
+    let cancelled = false
+    fetch(`/api/artifacts/${encodeURIComponent(route.artifactId)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: ArtifactItem | null) => {
+        if (cancelled) return
+        if (data) {
+          setArtifactRouteError(null)
+          setActiveArtifact(data)
+        } else {
+          setActiveArtifact(null)
+          setArtifactRouteError(`Artifact "${route.artifactId}" was not found.`)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setActiveArtifact(null)
+          setArtifactRouteError(`Could not load artifact "${route.artifactId}".`)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [route, activeArtifact?.artifact_id])
 
   useEffect(() => {
     try {
@@ -190,7 +258,21 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
     window.addEventListener('pointercancel', onPointerUp)
   }, [railWidth])
 
-  const selectedRun = selectedKey ? allRuns.find((r) => runKey(r) === selectedKey) ?? null : null
+  const selectedRun: Run | null = selectedKey
+    ? allRuns.find((r) => runKey(r) === selectedKey) ??
+      (route.view === 'run' && `${route.project}-${route.runId}` === selectedKey
+        ? {
+            run_id: route.runId,
+            name: route.runId,
+            project: route.project,
+            run_type: 'live',
+            status: 'unknown',
+            started_at: 0,
+            ended_at: null,
+            pnl: 0,
+          }
+        : null)
+    : null
   const onLivePnl = useCallback(
     (pnl: number | null) => setLivePnl(pnl === null || !selectedKey ? null : { key: selectedKey, pnl }),
     [selectedKey],
@@ -205,21 +287,39 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
     refreshRailRuns()
   }
 
+  function switchRailMode(mode: 'runs' | 'artifacts') {
+    setRailMode(mode)
+    if (!activeArtifact && !selectedKey && !comparing) {
+      const next: AppRoute = mode === 'artifacts' ? { view: 'artifacts' } : { view: 'runs' }
+      setRoute(next)
+      replaceRoute(next)
+    }
+  }
+
   function selectRun(run: Run) {
     setComparing(null)
     setActiveArtifact(null)
+    setArtifactRouteError(null)
     setSelectedKey(runKey(run))
+    const next: AppRoute = { view: 'run', project: run.project, runId: run.run_id }
+    setRoute(next)
+    pushRoute(next)
     if (isMobileViewport()) setRailCollapsed(true)
   }
 
   function openArtifact(artifact: ArtifactItem) {
     setComparing(null)
+    setArtifactRouteError(null)
     setActiveArtifact(artifact)
+    const next: AppRoute = { view: 'artifact', artifactId: artifact.artifact_id }
+    setRoute(next)
+    pushRoute(next)
     if (isMobileViewport()) setRailCollapsed(true)
   }
 
   function openReport(report: PnLReport) {
     setComparing(null)
+    setArtifactRouteError(null)
     setActiveArtifact({
       artifact_id: report.report_id,
       kind: 'pnl_report',
@@ -232,14 +332,36 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
       created_at: report.created_at,
       pnl_report: report,
     })
+    const next: AppRoute = { view: 'artifact', artifactId: report.report_id }
+    setRoute(next)
+    pushRoute(next)
     if (isMobileViewport()) setRailCollapsed(true)
+  }
+
+  function closeArtifact() {
+    setActiveArtifact(null)
+    setArtifactRouteError(null)
+    const next: AppRoute = selectedRun
+      ? { view: 'run', project: selectedRun.project, runId: selectedRun.run_id }
+      : railMode === 'artifacts'
+        ? { view: 'artifacts' }
+        : { view: 'runs' }
+    setRoute(next)
+    pushRoute(next)
+    if (isMobileViewport() && !selectedKey) setRailCollapsed(false)
+  }
+
+  function handleRunTabChange(tab: RunTab) {
+    if (!selectedRun) return
+    const next: AppRoute = { view: 'run', project: selectedRun.project, runId: selectedRun.run_id, tab }
+    setRoute(next)
+    replaceRoute(next)
   }
 
   async function handleDeleteArtifact(artifactId: string) {
     await fetch(`/api/artifacts/${encodeURIComponent(artifactId)}`, { method: 'DELETE' })
-    setActiveArtifact(null)
     setArtifactRefresh((n) => n + 1)
-    if (isMobileViewport() && !selectedKey) setRailCollapsed(false)
+    closeArtifact()
   }
 
   function toggleCompareSelection(run: Run) {
@@ -260,7 +382,9 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
     onLoggedOut()
   }
 
-  const hasStageContent = Boolean(activeArtifact || comparing || selectedRun)
+  const loadingDeepLinkArtifact =
+    route.view === 'artifact' && !activeArtifact && !artifactRouteError
+  const hasStageContent = Boolean(activeArtifact || artifactRouteError || loadingDeepLinkArtifact || comparing || selectedRun)
 
   return (
     <div className="shell">
@@ -284,13 +408,13 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
               <div className="rail-mode-switch">
                 <button
                   className={`rail-mode-btn${railMode === 'runs' ? ' on' : ''}`}
-                  onClick={() => setRailMode('runs')}
+                  onClick={() => switchRailMode('runs')}
                 >
                   Runs
                 </button>
                 <button
                   className={`rail-mode-btn${railMode === 'artifacts' ? ' on' : ''}`}
-                  onClick={() => setRailMode('artifacts')}
+                  onClick={() => switchRailMode('artifacts')}
                 >
                   Artifacts
                 </button>
@@ -464,12 +588,22 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
             <ArtifactView
               key={activeArtifact.artifact_id}
               artifact={activeArtifact}
-              onBack={() => {
-                setActiveArtifact(null)
-                if (isMobileViewport() && !selectedKey) setRailCollapsed(false)
-              }}
+              onBack={closeArtifact}
               onDelete={handleDeleteArtifact}
             />
+          ) : artifactRouteError ? (
+            <div className="panel chart-pad">
+              <p className="overview-empty">{artifactRouteError}</p>
+              <div className="tape-foot">
+                <button className="btn-mini" onClick={closeArtifact}>
+                  Back to artifacts
+                </button>
+              </div>
+            </div>
+          ) : loadingDeepLinkArtifact ? (
+            <div className="panel chart-pad">
+              <p className="overview-empty">Loading artifact…</p>
+            </div>
           ) : comparing ? (
             <RunComparison
               runs={comparing}
@@ -484,6 +618,8 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
             <RunOverview
               key={runKey(selectedRun)}
               run={selectedRun}
+              initialTab={route.view === 'run' && route.tab ? route.tab : 'overview'}
+              onTabChange={handleRunTabChange}
               onLivePnl={onLivePnl}
               onOpenReport={openReport}
             />

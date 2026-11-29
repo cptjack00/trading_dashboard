@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import CopyLinkButton from './CopyLinkButton'
 import { PnLReportView, type PnLReport } from './PnLReports'
 import type { Run } from './RunList'
 
@@ -519,6 +520,7 @@ export function ArtifactView({
           {detail.metric && <span className="tag rustle">{detail.metric}</span>}
         </div>
         <div className="action-actions">
+          <CopyLinkButton />
           <button className="action-btn stop" onClick={() => onDelete(detail.artifact_id)}>
             Delete
           </button>
