@@ -6,9 +6,10 @@ import {
   LineSeries,
   AreaSeries,
   HistogramSeries,
+  PriceScaleMode,
   createSeriesMarkers,
 } from 'lightweight-charts'
-import type { IChartApi, ISeriesApi, SeriesType, UTCTimestamp } from 'lightweight-charts'
+import type { AutoscaleInfo, IChartApi, ISeriesApi, SeriesType, UTCTimestamp } from 'lightweight-charts'
 import { useEffect, useRef } from 'react'
 
 export type ChartSeries = {
@@ -121,6 +122,7 @@ function attachTooltip(
     }
     const rows = seriesList
       .map((s) => {
+        if (s.api.options().visible === false) return null
         const d = param.seriesData.get(s.api) as { value?: number } | undefined
         if (d?.value === undefined) return null
         return `<div><span class="chart-tooltip-swatch" style="background:${s.color}"></span>${s.label}: ${d.value.toFixed(2)}</div>`
@@ -139,18 +141,61 @@ function attachTooltip(
   return () => tooltip.remove()
 }
 
-function Legend({ items }: { items: { label: string; color: string }[] }) {
+function Legend({
+  items,
+  hiddenLabels,
+  onToggle,
+}: {
+  items: { label: string; color: string; toggleable?: boolean }[]
+  hiddenLabels?: ReadonlySet<string>
+  onToggle?: (label: string) => void
+}) {
   if (items.length === 0 || items.length > 6) return null
   return (
     <div className="chart-legend">
-      {items.map((item, i) => (
-        <span className="chart-legend-item" key={`${item.label}-${item.color}-${i}`}>
-          <i style={{ background: resolveColor(item.color) }} />
-          {item.label}
-        </span>
-      ))}
+      {items.map((item, i) => {
+        const key = `${item.label}-${item.color}-${i}`
+        const swatch = <i style={{ background: resolveColor(item.color) }} />
+        if (onToggle && item.toggleable !== false) {
+          const hidden = hiddenLabels?.has(item.label) ?? false
+          return (
+            <button
+              type="button"
+              key={key}
+              className={hidden ? 'chart-legend-item chart-legend-btn is-hidden' : 'chart-legend-item chart-legend-btn'}
+              aria-pressed={!hidden}
+              onClick={() => onToggle(item.label)}
+            >
+              {swatch}
+              {item.label}
+            </button>
+          )
+        }
+        return (
+          <span className="chart-legend-item" key={key}>
+            {swatch}
+            {item.label}
+          </span>
+        )
+      })}
     </div>
   )
+}
+
+function computeOutlierCap(series: ChartSeries[], hiddenLabels?: ReadonlySet<string>): number | null {
+  const values: number[] = []
+  for (const s of series) {
+    if (hiddenLabels?.has(s.label)) continue
+    for (const p of s.points) {
+      if (Number.isFinite(p.y)) values.push(p.y)
+    }
+  }
+  if (values.length < 4) return null
+  values.sort((a, b) => a - b)
+  const p95 = values[Math.min(values.length - 1, Math.floor(0.95 * (values.length - 1)))]!
+  const maxVal = values[values.length - 1]!
+  const cap = p95 > 0 ? p95 * 1.15 : p95 + 1
+  return maxVal > cap ? cap : null
 }
 
 // Shared by LineChart and StepChart - both are N series sharing a value axis,
@@ -161,6 +206,9 @@ function useLineLikeChart(
   markers: ChartMarker[],
   timeAxis: boolean,
   stepped: boolean,
+  scaleMode: 'linear' | 'log' = 'linear',
+  clipOutliers = false,
+  hiddenLabels?: ReadonlySet<string>,
 ) {
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
@@ -239,9 +287,38 @@ function useLineLikeChart(
     const dedupeAscending = <T extends { time: UTCTimestamp }>(items: T[]): T[] =>
       items.filter((item, i) => i === items.length - 1 || item.time !== items[i + 1].time)
 
+    chart.priceScale('right').applyOptions({
+      mode: scaleMode === 'log' ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+      autoScale: true,
+    })
+
+    const yMaxCap = clipOutliers ? computeOutlierCap(series, hiddenLabels) : null
+    const autoscaleInfoProvider =
+      yMaxCap !== null
+        ? (baseImplementation: () => AutoscaleInfo | null): AutoscaleInfo | null => {
+            const info = baseImplementation()
+            if (!info?.priceRange) return info
+            const maxValue = Math.min(info.priceRange.maxValue, yMaxCap)
+            const minValue = Math.min(info.priceRange.minValue, maxValue)
+            return { ...info, priceRange: { minValue, maxValue } }
+          }
+        : undefined
+
     series.forEach((s, i) => {
-      const points = [...s.points].sort((a, b) => a.x - b.x).map((p) => ({ time: toTime(p.x), value: p.y }))
-      apisRef.current[i]?.setData(dedupeAscending(points))
+      const api = apisRef.current[i]
+      if (!api) return
+      api.applyOptions({
+        visible: !hiddenLabels?.has(s.label),
+        autoscaleInfoProvider,
+      })
+      const points = [...s.points]
+        .sort((a, b) => a.x - b.x)
+        .map((p) => ({
+          time: toTime(p.x),
+          // Logarithmic scale cannot plot <= 0; floor zero/negative points to a tiny positive value.
+          value: scaleMode === 'log' && p.y <= 0 ? 0.01 : p.y,
+        }))
+      api.setData(dedupeAscending(points))
     })
 
     if (apisRef.current[0]) {
@@ -257,7 +334,7 @@ function useLineLikeChart(
     }
 
     chart.timeScale().fitContent()
-  }, [series, markers, timeAxis])
+  }, [series, markers, timeAxis, scaleMode, clipOutliers, hiddenLabels])
 
   return containerRef
 }
@@ -266,6 +343,10 @@ export function LineChart({
   series,
   markers,
   timeAxis = true,
+  scaleMode = 'linear',
+  clipOutliers = false,
+  hiddenLabels,
+  onToggleLabel,
 }: {
   series: ChartSeries[]
   markers?: ChartMarker[]
@@ -273,9 +354,13 @@ export function LineChart({
   // arbitrary 0..1 progress fraction - RunComparison's cumulative-PnL-by-progress
   // chart opts out of real time formatting.
   timeAxis?: boolean
+  scaleMode?: 'linear' | 'log'
+  clipOutliers?: boolean
+  hiddenLabels?: ReadonlySet<string>
+  onToggleLabel?: (label: string) => void
 }) {
   const resolvedMarkers = markers ?? []
-  const containerRef = useLineLikeChart(series, resolvedMarkers, timeAxis, false)
+  const containerRef = useLineLikeChart(series, resolvedMarkers, timeAxis, false, scaleMode, clipOutliers, hiddenLabels)
   const markerColors = [...new Set(resolvedMarkers.map((m) => m.color))]
   const empty = series.every((s) => s.points.length < 2)
 
@@ -283,7 +368,12 @@ export function LineChart({
     <div className="chart-shell">
       <div ref={containerRef} className="chart-canvas" />
       <Legend
-        items={[...series.map((s) => ({ label: s.label, color: s.color })), ...markerColors.map((c) => ({ label: 'trade', color: c }))]}
+        items={[
+          ...series.map((s) => ({ label: s.label, color: s.color, toggleable: true })),
+          ...markerColors.map((c) => ({ label: 'trade', color: c, toggleable: false })),
+        ]}
+        hiddenLabels={hiddenLabels}
+        onToggle={onToggleLabel}
       />
       {empty && <p className="overview-empty overview-empty--overlay">Not enough data yet.</p>}
     </div>

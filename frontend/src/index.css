@@ -934,6 +934,23 @@ body.is-resizing-rail {
   border-radius: 50%;
   display: inline-block;
 }
+.chart-legend-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  padding: 2px 6px;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.chart-legend-btn:hover {
+  border-color: var(--hairline);
+  color: var(--ink);
+}
+.chart-legend-btn.is-hidden {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
 .bar-chart-labels {
   position: relative;
   height: 14px;
@@ -989,6 +1006,40 @@ body.is-resizing-rail {
   padding: 24px 0;
 }
 
+.latency-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.latency-control-group {
+  display: inline-flex;
+}
+.latency-control-group .latency-ctrl-btn:not(:first-child) {
+  margin-left: -1px;
+}
+.latency-ctrl-btn {
+  background: transparent;
+  border: 1px solid var(--hairline);
+  color: var(--ink-dim);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.latency-ctrl-btn:hover {
+  color: var(--ink);
+  border-color: var(--ink-dim);
+}
+.latency-ctrl-btn.on {
+  border-color: var(--phosphor);
+  color: var(--phosphor);
+  background: var(--phosphor-soft);
+  position: relative;
+  z-index: 1;
+}
 .latency-stats {
   font-family: var(--font-mono);
   font-size: 12px;
