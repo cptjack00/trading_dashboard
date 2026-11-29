@@ -4,6 +4,26 @@
 
 ### Added
 
+- Latency chart outlier controls (`frontend/src/RunLatency.tsx`,
+  `frontend/src/charts.tsx`, `frontend/src/index.css`): added a **Linear / Log**
+  y-axis scale toggle (`PriceScaleMode.Logarithmic`), clickable series legend
+  toggles (`mean`, `p99`, `p999`) that hide/show series and rescale the axis,
+  and a **Clip outliers (p95)** toggle (`autoscaleInfoProvider`) that caps the
+  y-axis at 1.15× the 95th percentile while preserving true spike values in the
+  crosshair tooltip.
+
+- Shareable frontend URL paths and Copy Link button (`backend/src/signal_deck/app.py`,
+  `frontend/src/routes.ts`, `frontend/src/CopyLinkButton.tsx`, `frontend/src/App.tsx`,
+  `frontend/src/Artifacts.tsx`, `frontend/src/PnLReports.tsx`, `frontend/src/RunOverview.tsx`):
+  - Added SPA fallback routing in FastAPI so direct deep links (`/artifacts`,
+    `/artifacts/<artifact_id>`, `/runs/<project>/<run_id>?tab=<tab>`) serve
+    `index.html` while keeping `/api/*` 404s and static assets intact.
+  - Added browser History API navigation (`pushState` / `popstate`) so sharing
+    links, reloading pages, and using browser Back/Forward preserve the active
+    artifact, run, or tab (including across login and mobile auto-collapse).
+  - Added a **Copy link** button to Artifact, PnL Report, and Run headers with
+    an HTTP-safe clipboard fallback for Tailscale `http://...:8000` URLs.
+
 - Dedicated on-demand Market endpoint (`GET /api/runs/{project}/{run_id}/market`,
   `backend/src/signal_deck/app.py`, `backend/src/signal_deck/live.py`,
   `frontend/src/RunOverview.tsx`, `frontend/src/RunMarket.tsx`): opening a run
@@ -390,6 +410,14 @@
 - Removed the Overview tab's trade tape (raw fill-by-fill table) - unused.
 
 ### Fixed
+
+- Cross-day carried open slots missing from Performance → Open Positions
+  (`backend/src/signal_deck/sources/ticktrader.py`,
+  `backend/src/signal_deck/sources/rustle.py`): `TickTraderOrdersAdapter` now
+  emits initial `WinRate(..., open=True)` entries on its first `tail()` for
+  carried non-flat slots restored from checkpoint logs (before any fills in the
+  current session), and `RustleAdapter` emits `WinRate(..., open=True)` on
+  `OPEN_MARK` rows.
 
 - Mobile responsive layout (`frontend/src/App.tsx`, `frontend/src/index.css`,
   `frontend/src/Artifacts.tsx`):
