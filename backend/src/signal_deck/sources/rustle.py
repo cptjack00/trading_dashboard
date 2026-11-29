@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import bisect
 import json
+import re
 import tomllib
 from dataclasses import dataclass
 from datetime import datetime
@@ -64,15 +65,28 @@ def _day_epoch(day_yyyymmdd: str) -> float | None:
 
 
 class RustleAdapter(LogSourceAdapter):
-    def __init__(self, path: Path, *, config_path: Path | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        config_path: Path | None = None,
+        run_date: str | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(path, **kwargs)
         self._slot_symbols = _load_slot_symbols(config_path) if config_path else {}
-        run_date = _load_run_date(config_path) if config_path else None
+        folder_date = path.parent.name if re.fullmatch(r"\d{8}", path.parent.name) else None
+        resolved_date = (
+            run_date
+            or folder_date
+            or (_load_run_date(config_path) if config_path else None)
+            or datetime.now().strftime("%Y%m%d")
+        )
         # Fallback: today, in whatever timezone this process runs in - wrong
         # calendar date for a historical backtest, but keeps the run usable
         # (relative time ordering within the run is still correct) instead of
         # refusing to render when a config can't be read.
-        self._run_date = run_date or datetime.now().strftime("%Y%m%d")
+        self._run_date = resolved_date
         self._day_epoch = _day_epoch(self._run_date)
         self._slot_realized: dict[str, float] = {}
         self._slot_open_realized: dict[str, float] = {}
@@ -136,6 +150,15 @@ class RustleAdapter(LogSourceAdapter):
         if action == "OPEN_MARK":
             self._open_unrealized[slot] = row.get("unrealized") or 0.0
             self._flat[slot] = False
+            into.win_rates.append(
+                WinRate(
+                    ts=ts,
+                    slot=slot,
+                    wins=self._slot_wins.get(slot, 0),
+                    losses=self._slot_losses.get(slot, 0),
+                    open=True,
+                )
+            )
             return
         if action == "MARK":
             if row.get("unrealized") is not None:

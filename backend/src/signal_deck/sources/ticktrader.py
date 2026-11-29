@@ -197,10 +197,24 @@ class TickTraderOrdersAdapter(LogSourceAdapter):
         self._realized: dict[str, float] = {}
         self._wins: Counter[str] = Counter()
         self._losses: Counter[str] = Counter()
+        self._carry_emitted = False
         if carry:
             self._owner.update(carry["owner"])
             self._pos.update({slot: dict(legs) for slot, legs in carry["pos"].items()})
             self._cash.update(carry["cash"])
+
+    def tail(self) -> ParsedLog:
+        initial_win_rates: list[WinRate] = []
+        if not self._carry_emitted:
+            self._carry_emitted = True
+            ts = self._day_epoch_local or 0.0
+            for slot, legs in sorted(self._pos.items()):
+                if any(abs(v) >= 1e-9 for v in legs.values()):
+                    initial_win_rates.append(WinRate(ts=ts, slot=slot, wins=0, losses=0, open=True))
+        result = super().tail()
+        if initial_win_rates:
+            result.win_rates = initial_win_rates + result.win_rates
+        return result
 
     def _epoch(self, timestamp: str, *, utc: bool) -> float:
         day_epoch = self._day_epoch_utc if utc else self._day_epoch_local

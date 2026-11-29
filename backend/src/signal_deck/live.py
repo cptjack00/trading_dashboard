@@ -137,7 +137,12 @@ class _MergingAdapter:
 def _make_adapter(log_path: Path, project: str, manifest: dict) -> LogSourceAdapter:
     if project == "rustle":
         config_path = manifest.get("config_path")
-        return RustleAdapter(log_path, config_path=Path(config_path) if config_path else None)
+        run_date = _resolve_run_day("rustle", log_path.parent, manifest)
+        return RustleAdapter(
+            log_path,
+            config_path=Path(config_path) if config_path else None,
+            run_date=run_date,
+        )
     if log_path.name == "orders.txt":
         return make_ticktrader_orders_adapter(log_path, manifest)
     run_date = ticktrader_run_date(log_path.parent, manifest)

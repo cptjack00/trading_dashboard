@@ -268,6 +268,51 @@ def test_marked_log_reports_day_pnl_and_engine_outcomes(tmp_path: Path):
     ts = [p.ts for p in result.pnl]
     assert ts == sorted(ts)
     a = [w for w in result.win_rates if w.slot == "a"]
-    assert [(w.wins, w.losses, w.open) for w in a] == [(0, 0, True), (1, 0, False)]
+    assert [(w.wins, w.losses, w.open) for w in a] == [(0, 0, True), (0, 0, True), (1, 0, False)]
     b = [w for w in result.win_rates if w.slot == "b"]
     assert [(w.wins, w.open) for w in b] == [(0, True)]
+
+
+def test_open_mark_without_fills_surfaces_carried_slot_as_open(tmp_path: Path):
+    path = tmp_path / "trade_log.jsonl"
+    path.write_text(_row("carried_slot", "00:00:00.000", "OPEN_MARK", 0.0, unrealized=1.5) + "\n")
+    result = RustleAdapter(path, config_path=CONFIG).tail()
+
+    assert [(w.slot, w.wins, w.losses, w.open) for w in result.win_rates] == [
+        ("carried_slot", 0, 0, True),
+    ]
+
+
+def test_rustle_adapter_prefers_run_date_or_folder_date_over_stale_config_from_date(tmp_path: Path):
+    from signal_deck.live import _make_adapter
+
+    cfg = tmp_path / "bar_portfolio_v3_lowpbo.toml"
+    cfg.write_text(
+        'from_date = "20260317"\n'
+        '[multi_symbol]\n'
+        '[[multi_symbol.slots]]\n'
+        'slot_label = "s1"\n'
+        '[multi_symbol.slots.config]\n'
+        'symbol = "41I1GC000"\n'
+    )
+    run_dir = tmp_path / "shadow_bar_portfolio_v3_lowpbo" / "20261130"
+    run_dir.mkdir(parents=True)
+    log_path = run_dir / "trade_log.jsonl"
+    log_path.write_text(_row("s1", "09:30:01.200", "FILLED", 1.0, symbol="41I1GC000", trade_price=1750.0, trade_side="BUY", matched_volume=1, slot_qty=1) + "\n")
+
+    # Infers 20261130 from run_dir name rather than config's stale from_date = 20260317
+    adapter = RustleAdapter(log_path, config_path=cfg)
+    result = adapter.tail()
+    assert len(result.trades) == 1
+    expected_nov30 = datetime.strptime("20261130 09:30:01.200", "%Y%m%d %H:%M:%S.%f").timestamp()
+    assert result.trades[0].ts == expected_nov30
+
+    # Explicit run_date overrides everything cleanly
+    explicit = RustleAdapter(log_path, config_path=cfg, run_date="20261201")
+    expected_dec01 = datetime.strptime("20261201 09:30:01.200", "%Y%m%d %H:%M:%S.%f").timestamp()
+    assert explicit.tail().trades[0].ts == expected_dec01
+
+    # _make_adapter passes resolved run day through to RustleAdapter
+    via_factory = _make_adapter(log_path, "rustle", {"config_path": str(cfg), "run_type": "live"})
+    assert via_factory.tail().trades[0].ts == expected_nov30
+

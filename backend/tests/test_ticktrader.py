@@ -73,6 +73,49 @@ def test_orders_adapter_reads_live_fill_timestamps_as_utc(tmp_path: Path):
     assert backtest_fill.ts == datetime(2026, 11, 12, 2, 0, 0, 100000).timestamp()
 
 
+def test_orders_adapter_emits_carried_open_slots_before_any_fills(tmp_path: Path):
+    path = tmp_path / "orders.txt"
+    path.write_bytes(b"")
+    carry = {
+        "pos": {
+            "slot_a": {"41I1GC000": 1.0, "41I1H1000": -1.0},
+            "slot_b": {"41I1GC000": 1.0, "41I1H1000": -1.0},
+            "slot_flat": {"41I1GC000": 0.0},
+        },
+        "cash": {"slot_a": -1.1, "slot_b": -0.5},
+        "owner": {},
+    }
+    adapter = TickTraderOrdersAdapter(path, run_date="20261123", fills_utc=True, carry=carry)
+
+    first = adapter.tail()
+    assert [(w.slot, w.wins, w.losses, w.open) for w in first.win_rates] == [
+        ("slot_a", 0, 0, True),
+        ("slot_b", 0, 0, True),
+    ]
+    # Emitted once on first tail, not repeated on subsequent idle polls.
+    assert adapter.tail().win_rates == []
+
+
+def test_orders_adapter_carried_slot_closing_in_first_tail_ends_closed(tmp_path: Path):
+    path = tmp_path / "orders.txt"
+    closes = ORDERS_FIXTURE.read_text().splitlines(keepends=True)[14:]  # s_a's exit + hedge
+    path.write_text("".join(closes))
+    carry = {
+        "pos": {
+            "s_a": {"FA": 1.0, "MAIN": -1.0},
+            "s_still_open": {"FA": 1.0, "MAIN": -1.0},
+        },
+        "cash": {"s_a": 100.0, "s_still_open": 100.0},
+        "owner": {},
+    }
+    adapter = TickTraderOrdersAdapter(path, run_date="20261112", fee_per_contract=0.1, fills_utc=True, carry=carry)
+
+    result = adapter.tail()
+    latest = {w.slot: w for w in result.win_rates}
+    assert (latest["s_a"].wins, latest["s_a"].losses, latest["s_a"].open) == (1, 0, False)
+    assert (latest["s_still_open"].wins, latest["s_still_open"].losses, latest["s_still_open"].open) == (0, 0, True)
+
+
 def test_normalizes_trade_and_pnl_rows(tmp_path: Path):
     path = tmp_path / "trade_log.csv"
     path.write_bytes(TRADE_FIXTURE.read_bytes())
