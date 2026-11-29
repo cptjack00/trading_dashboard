@@ -628,3 +628,6 @@
   files' contributions. Equity is now recomputed from the merged,
   time-ordered pnl stream — a running per-slot realized+unrealized total
   summed across every source file on each new point.
+- Zooming or panning a live line/step chart no longer snaps back to the
+  full view on the next data poll; the chart fits its content only once
+  per build.

@@ -213,6 +213,7 @@ function useLineLikeChart(
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
   const apisRef = useRef<ISeriesApi<'Line' | 'Area'>[]>([])
+  const fittedRef = useRef(false)
 
   const formatTime = timeAxis
     ? (t: number) => new Date(t * 1000).toLocaleString(undefined, { timeZone: 'UTC' })
@@ -229,6 +230,7 @@ function useLineLikeChart(
       baseOptions(el.clientWidth || 600, formatTime, true, timeAxis ? undefined : progressTickFormatter),
     )
     chartRef.current = chart
+    fittedRef.current = false
 
     apisRef.current = series.map((s) => {
       const color = resolveColor(s.color)
@@ -333,7 +335,12 @@ function useLineLikeChart(
       createSeriesMarkers(apisRef.current[0], dedupeAscending(markerPoints))
     }
 
-    chart.timeScale().fitContent()
+    // Fit only once per chart build - refitting on every live poll would wipe
+    // out the user's zoom/pan.
+    if (!fittedRef.current && series.some((s) => s.points.length > 0)) {
+      chart.timeScale().fitContent()
+      fittedRef.current = true
+    }
   }, [series, markers, timeAxis, scaleMode, clipOutliers, hiddenLabels])
 
   return containerRef
