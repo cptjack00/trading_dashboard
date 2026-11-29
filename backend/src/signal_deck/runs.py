@@ -190,9 +190,9 @@ def _guess_ticktrader_backtest_config(run_dir: Path, cwd: Path) -> Path | None:
 def _guess_rustle_config(run_dir: Path, root: Path, cwd: Path) -> Path | None:
     """Resolve a manifest-less rustle run dir back to its config TOML under
     `{cwd}/configs/` or `{cwd}/configs/prod/`, whether the parent folder is
-    prefixed (`live_<stem>`, `backtest_<stem>`, `bt_<stem>`) or bare (`<stem>`)."""
+    prefixed (`live_<stem>`, `shadow_<stem>`, `backtest_<stem>`, `bt_<stem>`) or bare (`<stem>`)."""
     folder = run_dir.parent.name if run_dir.parent != root else run_dir.name
-    stripped = re.sub(r"^(live|backtest|bt)_", "", folder)
+    stripped = re.sub(r"^(live|shadow|backtest|bt)_", "", folder)
     for stem in dict.fromkeys((folder, stripped)):
         if not stem:
             continue
@@ -362,11 +362,14 @@ def _config_label(run_dir: Path, root: Path, manifest: dict, project: str) -> st
     `<mode>_<config>/<date>/` parent dir, ticktrader's `config_metadata.json`
     source config, its config.toml strategy, or its `backtest-<strategy>-<date>`
     dir name. Empty when nothing matches."""
+    folder = run_dir.parent if run_dir.parent != root else run_dir
     config_path = manifest.get("config_path")
     if config_path and not (project == "ticktrader" and Path(config_path).parent == run_dir):
-        return Path(config_path).stem
+        stem = Path(config_path).stem
+        if project == "rustle" and folder.name.startswith("shadow_") and not stem.startswith("shadow_"):
+            return f"shadow_{stem}"
+        return stem
     if project == "rustle":
-        folder = run_dir.parent if run_dir.parent != root else run_dir
         return _MODE_PREFIX_RE.sub("", folder.name)
     try:
         source = json.loads((run_dir / "config_metadata.json").read_text()).get("source_path")

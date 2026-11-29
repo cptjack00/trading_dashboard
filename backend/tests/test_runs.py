@@ -612,3 +612,34 @@ def test_find_run_guesses_manifestless_ticktrader_backtest_config_from_backtest_
     _, manifest = find_run(None, root, "ticktrader", "backtest-multi-20261118-20261120", cwd=cwd)
     assert manifest["config_path"] == str(cfg)
 
+
+def test_find_run_and_discover_support_rustle_shadow_dirs(tmp_path: Path):
+    from signal_deck.pnl_report import PnLReportManager
+    from signal_deck.runs import _config_label, find_run
+
+    root = tmp_path / "rustle-runs"
+    cwd = tmp_path / "rustle-cwd"
+    (cwd / "configs").mkdir(parents=True)
+    cfg = cwd / "configs" / "bar_portfolio_v3_lowpbo.toml"
+    cfg.write_text('from_date = "20260317"\n')
+
+    run_dir = root / "shadow_bar_portfolio_v3_lowpbo" / "20261130"
+    run_dir.mkdir(parents=True)
+    (run_dir / "trade_log.jsonl").write_text(_filled_row("s1", "09:30:00.000", 2.5) + "\n")
+
+    found = find_run(root, None, "rustle", "shadow_bar_portfolio_v3_lowpbo__20261130", cwd=cwd)
+    assert found is not None
+    found_dir, manifest = found
+    assert found_dir == run_dir
+    assert manifest["run_type"] == "live"
+    assert manifest["config_path"] == str(cfg)
+    assert _config_label(run_dir, root, manifest, "rustle") == "shadow_bar_portfolio_v3_lowpbo"
+
+    runs = discover_all_runs(root, None, target_date="20261130")
+    assert [r.run_id for r in runs] == ["shadow_bar_portfolio_v3_lowpbo__20261130"]
+    assert runs[0].name.startswith("shadow_bar_portfolio_v3_lowpbo")
+
+    mgr = PnLReportManager(reports_file=tmp_path / "reports.json", rustle_root=root, rustle_cwd=cwd)
+    assert mgr._resolve_config_file("shadow_bar_portfolio_v3_lowpbo", {}) == cfg
+
+

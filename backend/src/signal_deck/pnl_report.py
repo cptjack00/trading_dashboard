@@ -624,7 +624,7 @@ class PnLReportManager:
                 return p
         if self._rustle_cwd is None:
             return None
-        stem = config_name.removeprefix("live_").removeprefix("bt_")
+        stem = config_name.removeprefix("live_").removeprefix("shadow_").removeprefix("bt_")
         for candidate in (
             self._rustle_cwd / "configs" / "prod" / f"{stem}.toml",
             self._rustle_cwd / "configs" / f"{stem}.toml",
@@ -643,7 +643,7 @@ class PnLReportManager:
         notes: list[str],
     ) -> Path:
         assert self._rustle_root is not None
-        stem = config_name.removeprefix("live_").removeprefix("bt_")
+        stem = config_name.removeprefix("live_").removeprefix("shadow_").removeprefix("bt_")
 
         # Check existing backtest log directories first
         candidates = [
