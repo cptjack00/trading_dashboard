@@ -5,8 +5,10 @@ Supports:
 1. Single or multi-segment (joined) comparisons across a trading day:
    - Given 1..N `rustle` live (or backtest) runs on a date, orders them
      chronologically by their active order-event window `[start, end]`.
-   - For each live segment `live_<stem>/<date>`, automatically resolves its
-     counterpart backtest `bt_<stem>/<date>` (or `<stem>/<date>`). If the
+   - For each live or shadow segment `live_<stem>/<date>` (or `shadow_<stem>/<date>`),
+     automatically resolves its counterpart backtest `<stem>_fwd/<date>` (where
+     `bar_forward_report.py` stores EOD checkpointed forward replays),
+     `bt_<stem>/<date>`, `<stem>/<date>`, or `backtest_<stem>/<date>`. If the
      backtest log is missing, generates a safe, checkpoint-free throwaway
      backtest config (`bt_<stem>.toml` with `[multi_symbol.slots.config.memory]`
      stripped and `from_date = to_date = <date>`) in a temporary scratch
@@ -157,7 +159,12 @@ def make_throwaway_backtest_config(
         raise ValueError(f"Checkpoint section survived: {leftover.group(0)!r}")
 
     out_dir_resolved.mkdir(parents=True, exist_ok=True)
-    stem = source_config.stem.removeprefix("live_").removeprefix("bt_")
+    stem = (
+        source_config.stem.removeprefix("live_")
+        .removeprefix("shadow_")
+        .removeprefix("bt_")
+        .removeprefix("backtest_")
+    )
     generated = out_dir_resolved / f"bt_{stem}.toml"
     generated.write_text(text, encoding="utf-8")
     return generated
@@ -624,7 +631,12 @@ class PnLReportManager:
                 return p
         if self._rustle_cwd is None:
             return None
-        stem = config_name.removeprefix("live_").removeprefix("shadow_").removeprefix("bt_")
+        stem = (
+            config_name.removeprefix("live_")
+            .removeprefix("shadow_")
+            .removeprefix("bt_")
+            .removeprefix("backtest_")
+        )
         for candidate in (
             self._rustle_cwd / "configs" / "prod" / f"{stem}.toml",
             self._rustle_cwd / "configs" / f"{stem}.toml",
@@ -643,10 +655,17 @@ class PnLReportManager:
         notes: list[str],
     ) -> Path:
         assert self._rustle_root is not None
-        stem = config_name.removeprefix("live_").removeprefix("shadow_").removeprefix("bt_")
+        stem = (
+            config_name.removeprefix("live_")
+            .removeprefix("shadow_")
+            .removeprefix("bt_")
+            .removeprefix("backtest_")
+        )
 
-        # Check existing backtest log directories first
+        # Check existing backtest log directories first (prefer _fwd EOD forward
+        # replays over stale throwaway bt_ replays if both exist).
         candidates = [
+            self._rustle_root / f"{stem}_fwd" / run_date / "trade_log.jsonl",
             self._rustle_root / f"bt_{stem}" / run_date / "trade_log.jsonl",
             self._rustle_root / stem / run_date / "trade_log.jsonl",
             self._rustle_root / f"backtest_{stem}" / run_date / "trade_log.jsonl",
@@ -660,12 +679,14 @@ class PnLReportManager:
         src_cfg = self._resolve_config_file(stem, manifest)
         if src_cfg is None:
             raise FileNotFoundError(
-                f"No existing backtest log at logs/bt_{stem}/{run_date}/trade_log.jsonl "
+                f"No existing backtest log at logs/{stem}_fwd/{run_date}/trade_log.jsonl "
+                f"or logs/bt_{stem}/{run_date}/trade_log.jsonl "
                 f"and could not find source config configs/prod/{stem}.toml to replay"
             )
         if not self._rustle_backtest_cmd or self._rustle_cwd is None:
             raise RuntimeError(
-                f"Backtest log logs/bt_{stem}/{run_date}/trade_log.jsonl does not exist yet, "
+                f"Backtest log logs/{stem}_fwd/{run_date}/trade_log.jsonl or "
+                f"logs/bt_{stem}/{run_date}/trade_log.jsonl does not exist yet, "
                 "and SIGNAL_DECK_RUSTLE_BACKTEST_CMD / SIGNAL_DECK_RUSTLE_CWD is not configured to replay it"
             )
 
@@ -741,10 +762,16 @@ class PnLReportManager:
                     active_live,
                     active_bt,
                 )
+                bt_label = (
+                    bt_log.parent.parent.name
+                    if bt_log.parent.parent != self._rustle_root
+                    else bt_log.parent.name
+                )
                 raw_segments.append(
                     {
                         "run_id": rid,
                         "config_name": cfg_name,
+                        "bt_label": bt_label,
                         "date": r_date,
                         "live_log": str(live_log),
                         "bt_log": str(bt_log),
@@ -898,8 +925,11 @@ class PnLReportManager:
                 }
             )
 
-            label_live = " + ".join(f"live_{s['config_name']}" for s in segment_summaries)
-            label_bt = " + ".join(f"bt_{s['config_name']}" for s in segment_summaries)
+            label_live = " + ".join(
+                s["config_name"] if s["config_name"].startswith(("live_", "shadow_")) else f"live_{s['config_name']}"
+                for s in segment_summaries
+            )
+            label_bt = " + ".join(s["bt_label"] for s in raw_segments)
             findings = draft_findings(
                 label_live=label_live,
                 label_bt=label_bt,

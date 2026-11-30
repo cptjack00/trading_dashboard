@@ -212,13 +212,21 @@ def _synthesize_manifest(run_dir: Path, root: Path, *, project: str, cwd: Path |
     # ticktrader-para names a manually-run backtest's own session dir
     # `backtest-<strategy>-<date>` (never `runner.pid`-bearing like its
     # `ticktrader[-multi]-<date>-<time>` live sessions); rustle backtest dirs
-    # use `bt_<config>` or `backtest_<config>` parent folders.
+    # use `bt_<config>`, `backtest_<config>`, or `<config>_fwd` (EOD forward
+    # replays written by `bar_forward_report.py`), while `shadow_<config>` dirs
+    # are paper-shadow runs (`run_type = "shadow"`).
     rustle_parent = run_dir.parent.name if run_dir.parent != root else run_dir.name
+    is_shadow = project == "rustle" and rustle_parent.startswith("shadow_")
     is_backtest = (
         (project == "ticktrader" and run_dir.name.startswith("backtest-"))
-        or (project == "rustle" and rustle_parent.startswith(("backtest_", "bt_")))
+        or (
+            project == "rustle"
+            and not is_shadow
+            and not rustle_parent.startswith("live_")
+            and (rustle_parent.startswith(("backtest_", "bt_")) or rustle_parent.endswith("_fwd"))
+        )
     )
-    run_type = "backtest" if is_backtest else "live"
+    run_type = "backtest" if is_backtest else "shadow" if is_shadow else "live"
     manifest = {
         "run_id": run_id,
         "run_type": run_type,

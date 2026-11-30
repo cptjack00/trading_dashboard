@@ -8,10 +8,11 @@ export default function Topstrip({ runs }: { runs: Run[] }) {
     <header className="topstrip">
       {PROJECTS.map((project) => {
         const projectRuns = runs.filter((r) => r.project === project)
-        const live = projectRuns.some((r) => r.status === 'live')
-        // Backtest PnL isn't real money moved - only live/stopped/crashed
-        // runs' PnL belongs in the account-level total up top.
-        const pnl = projectRuns.filter((r) => r.status !== 'backtest').reduce((sum, r) => sum + r.pnl, 0)
+        const liveRuns = projectRuns.filter((r) => r.run_type === 'live' && r.status !== 'backtest')
+        const live = liveRuns.some((r) => r.status === 'live')
+        // Backtest and paper-shadow PnL aren't real money moved - only real
+        // live runs' PnL belongs in the account-level total up top.
+        const pnl = liveRuns.reduce((sum, r) => sum + r.pnl, 0)
         return (
           <div className="channel" key={project}>
             <span className={`pulse-dot${live ? ' live' : ''}`} aria-hidden="true" />

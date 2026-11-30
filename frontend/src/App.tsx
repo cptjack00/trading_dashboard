@@ -265,7 +265,7 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
             run_id: route.runId,
             name: route.runId,
             project: route.project,
-            run_type: 'live',
+            run_type: route.project === 'rustle' && route.runId.startsWith('shadow_') ? 'shadow' : 'live',
             status: 'unknown',
             started_at: 0,
             ended_at: null,

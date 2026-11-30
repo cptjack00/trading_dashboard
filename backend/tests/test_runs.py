@@ -631,15 +631,54 @@ def test_find_run_and_discover_support_rustle_shadow_dirs(tmp_path: Path):
     assert found is not None
     found_dir, manifest = found
     assert found_dir == run_dir
-    assert manifest["run_type"] == "live"
+    assert manifest["run_type"] == "shadow"
     assert manifest["config_path"] == str(cfg)
     assert _config_label(run_dir, root, manifest, "rustle") == "shadow_bar_portfolio_v3_lowpbo"
 
     runs = discover_all_runs(root, None, target_date="20261130")
     assert [r.run_id for r in runs] == ["shadow_bar_portfolio_v3_lowpbo__20261130"]
+    assert runs[0].run_type == "shadow"
+    assert runs[0].status == "unknown"
     assert runs[0].name.startswith("shadow_bar_portfolio_v3_lowpbo")
+
+    # An active shadow run with runner.pid keeps status == "live" so SSE/live-tailing works,
+    # while preserving run_type == "shadow".
+    (run_dir / "runner.pid").write_text(str(os.getpid()))
+    active_runs = discover_all_runs(root, None, target_date="20261130")
+    assert len(active_runs) == 1
+    assert active_runs[0].run_type == "shadow"
+    assert active_runs[0].status == "live"
 
     mgr = PnLReportManager(reports_file=tmp_path / "reports.json", rustle_root=root, rustle_cwd=cwd)
     assert mgr._resolve_config_file("shadow_bar_portfolio_v3_lowpbo", {}) == cfg
+
+
+def test_manifestless_rustle_fwd_dir_is_tagged_backtest(tmp_path: Path):
+    from signal_deck.runs import find_run
+
+    root = tmp_path / "rustle-runs"
+    for rel in (
+        "bar_portfolio_v3_lowpbo_fwd/20261130",
+        "live_foo_fwd/20261130",
+        "shadow_foo_fwd/20261130",
+    ):
+        d = root / rel
+        d.mkdir(parents=True)
+        (d / "trade_log.jsonl").write_text(_filled_row("s1", "09:30:00.000", 1.0) + "\n")
+
+    _, fwd_m = find_run(root, None, "rustle", "bar_portfolio_v3_lowpbo_fwd__20261130")
+    assert fwd_m["run_type"] == "backtest"
+
+    _, live_m = find_run(root, None, "rustle", "live_foo_fwd__20261130")
+    assert live_m["run_type"] == "live"
+
+    _, shadow_m = find_run(root, None, "rustle", "shadow_foo_fwd__20261130")
+    assert shadow_m["run_type"] == "shadow"
+
+    runs = {r.run_id: r for r in discover_all_runs(root, None, target_date="20261130")}
+    assert runs["bar_portfolio_v3_lowpbo_fwd__20261130"].run_type == "backtest"
+    assert runs["bar_portfolio_v3_lowpbo_fwd__20261130"].status == "backtest"
+    assert runs["live_foo_fwd__20261130"].run_type == "live"
+    assert runs["shadow_foo_fwd__20261130"].run_type == "shadow"
 
 

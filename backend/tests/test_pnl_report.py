@@ -231,3 +231,110 @@ def test_auto_replay_when_backtest_log_missing(tmp_path: Path):
     assert rep["summary"]["live"]["pnl"] == 1.25
     assert rep["summary"]["bt"]["pnl"] == 2.0
     assert any("Generated checkpoint-free backtest replay" in n for n in rep["notes"])
+
+
+def test_shadow_bar_portfolio_resolves_fwd_replay_without_throwaway_replay(tmp_path: Path):
+    rustle_cwd = tmp_path / "rustle"
+    rustle_root = rustle_cwd / "logs"
+    _write_prod_config(rustle_cwd / "configs" / "bar_portfolio_v3_lowpbo.toml")
+
+    shadow_dir = rustle_root / "shadow_bar_portfolio_v3_lowpbo" / "20261127"
+    shadow_dir.mkdir(parents=True)
+    (shadow_dir / "trade_log.jsonl").write_text(
+        "\n".join(
+            [
+                _row("s1", "09:00:00.000", "OPEN", 0.0),
+                _row("s1", "09:30:00.000", "FILLED", 3.5),
+            ]
+        )
+        + "\n"
+    )
+
+    fwd_dir = rustle_root / "bar_portfolio_v3_lowpbo_fwd" / "20261127"
+    fwd_dir.mkdir(parents=True)
+    (fwd_dir / "trade_log.jsonl").write_text(
+        "\n".join(
+            [
+                _row("s1", "09:00:00.000", "OPEN", 0.0),
+                _row("s1", "09:30:00.000", "FILLED", 4.0),
+            ]
+        )
+        + "\n"
+    )
+
+    mgr = PnLReportManager(
+        reports_file=tmp_path / "pnl_reports.json",
+        rustle_root=rustle_root,
+        rustle_cwd=rustle_cwd,
+        rustle_backtest_cmd=None,
+    )
+
+    rep = mgr.create_report(
+        run_ids=["shadow_bar_portfolio_v3_lowpbo__20261127"],
+        window="auto",
+        run_async=False,
+    )
+    assert rep["status"] == "succeeded", rep.get("error")
+    assert rep["summary"]["live"]["pnl"] == 3.5
+    assert rep["summary"]["bt"]["pnl"] == 4.0
+    assert rep["summary"]["label_live"] == "shadow_bar_portfolio_v3_lowpbo"
+    assert rep["summary"]["label_bt"] == "bar_portfolio_v3_lowpbo_fwd"
+    assert not any("Generated checkpoint-free backtest replay" in n for n in rep["notes"])
+
+
+def test_fwd_replay_takes_precedence_over_stale_bt_replay(tmp_path: Path):
+    rustle_cwd = tmp_path / "rustle"
+    rustle_root = rustle_cwd / "logs"
+    _write_prod_config(rustle_cwd / "configs" / "bar_portfolio_v3_lowpbo.toml")
+
+    shadow_dir = rustle_root / "shadow_bar_portfolio_v3_lowpbo" / "20261127"
+    shadow_dir.mkdir(parents=True)
+    (shadow_dir / "trade_log.jsonl").write_text(
+        "\n".join(
+            [
+                _row("s1", "09:00:00.000", "OPEN", 0.0),
+                _row("s1", "09:30:00.000", "FILLED", 3.5),
+            ]
+        )
+        + "\n"
+    )
+
+    fwd_dir = rustle_root / "bar_portfolio_v3_lowpbo_fwd" / "20261127"
+    fwd_dir.mkdir(parents=True)
+    (fwd_dir / "trade_log.jsonl").write_text(
+        "\n".join(
+            [
+                _row("s1", "09:00:00.000", "OPEN", 0.0),
+                _row("s1", "09:30:00.000", "FILLED", 4.0),
+            ]
+        )
+        + "\n"
+    )
+
+    bt_dir = rustle_root / "bt_bar_portfolio_v3_lowpbo" / "20261127"
+    bt_dir.mkdir(parents=True)
+    (bt_dir / "trade_log.jsonl").write_text(
+        "\n".join(
+            [
+                _row("s1", "09:00:00.000", "OPEN", 0.0),
+                _row("s1", "09:30:00.000", "FILLED", 99.0),
+            ]
+        )
+        + "\n"
+    )
+
+    mgr = PnLReportManager(
+        reports_file=tmp_path / "pnl_reports.json",
+        rustle_root=rustle_root,
+        rustle_cwd=rustle_cwd,
+        rustle_backtest_cmd=None,
+    )
+
+    rep = mgr.create_report(
+        run_ids=["shadow_bar_portfolio_v3_lowpbo__20261127"],
+        window="auto",
+        run_async=False,
+    )
+    assert rep["status"] == "succeeded", rep.get("error")
+    assert rep["summary"]["bt"]["pnl"] == 4.0
+    assert rep["summary"]["label_bt"] == "bar_portfolio_v3_lowpbo_fwd"

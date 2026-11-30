@@ -475,6 +475,7 @@ export default function RunOverview({
           <span className={`pulse pulse--${status === 'live' ? 'live' : 'dead'}`} aria-hidden="true" />
           <span className="stage-title" title={run.run_id}>{run.name}</span>
           <span className={`tag ${run.project}`}>{run.project}</span>
+          {run.run_type === 'shadow' && <span className="badge shadow">SHADOW</span>}
           <span className={`badge ${status}`}>{status.toUpperCase()}</span>
         </div>
         <div className="action-actions">

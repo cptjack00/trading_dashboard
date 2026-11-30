@@ -411,6 +411,25 @@
 
 ### Fixed
 
+- Shadow run PnL isolation and EOD `_fwd` replay lookup
+  (`backend/src/signal_deck/runs.py`, `backend/src/signal_deck/pnl_report.py`,
+  `frontend/src/Topstrip.tsx`, `frontend/src/RunList.tsx`,
+  `frontend/src/RunOverview.tsx`, `frontend/src/App.tsx`,
+  `frontend/src/index.css`):
+  - Manifest-less rustle `shadow_*` runs now receive `run_type = "shadow"` (instead
+    of `"live"`) and `*_fwd` EOD forward-replay directories receive
+    `run_type = "backtest"`, while active shadow processes with `runner.pid` keep
+    `status = "live"` for SSE/live tailing and render `SHADOW` chips/badges in
+    the run list and overview header.
+  - `Topstrip` now filters both the live pulse indicator and top-level account
+    PnL to real `run_type === 'live'` (non-backtest) runs, preventing paper-shadow
+    PnL from mixing into live account PnL on the same day.
+  - `PnLReportManager` now checks `logs/<stem>_fwd/<date>/trade_log.jsonl` (where
+    `bar_forward_report.py` stores EOD checkpointed forward replays) before
+    `bt_<stem>`, `<stem>`, and `backtest_<stem>`, avoiding fallback to a
+    checkpoint-free throwaway `tt-replay` when comparing bar-portfolio shadow
+    runs, and preserves `shadow_*` / `*_fwd` segment labels in report summaries.
+
 - Cross-day carried open slots missing from Performance → Open Positions
   (`backend/src/signal_deck/sources/ticktrader.py`,
   `backend/src/signal_deck/sources/rustle.py`): `TickTraderOrdersAdapter` now

@@ -125,6 +125,7 @@ function RunTicket({
         <span className="ticket-name" title={run.run_id}>{run.name}</span>
         <span className="ticket-meta">
           <span className={`chip chip-project ${run.project}`}>{run.project}</span>
+          {run.run_type === 'shadow' && <span className="chip chip-shadow">shadow</span>}
           <span className={`chip chip-status ${run.status}`}>{run.status}</span>
           {run.status !== 'backtest' && <span>{formatDuration(duration)}</span>}
         </span>

@@ -580,3 +580,20 @@ def test_market_prices_resolve_aliases_and_folder_date_and_keep_full_day_1s_buck
     assert len(prices["41I1GC000"]) == 650
     assert prices["41I1GC000"][0].price == 1800.0
     assert prices["41I1GC000"][-1].price == 2449.0
+
+
+def test_poll_once_tracks_active_shadow_run(tmp_path: Path):
+    import os
+
+    root = tmp_path / "rustle-runs"
+    run_dir = root / "shadow_bar_portfolio_v3_lowpbo" / "20261130"
+    run_dir.mkdir(parents=True)
+    (run_dir / "trade_log.jsonl").write_text(_rustle_trade_log(_filled_row("s1", "09:30:00.000", 7.25)))
+    (run_dir / "runner.pid").write_text(str(os.getpid()))
+
+    manager = LiveIngestionManager(root, None)
+    manager.poll_once()
+
+    run_id = "shadow_bar_portfolio_v3_lowpbo__20261130"
+    assert manager.subscribe("rustle", run_id) is not None
+    assert manager.live_pnl_totals() == {("rustle", run_id): 7.25}
