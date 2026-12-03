@@ -4,6 +4,16 @@
 
 ### Added
 
+- Market-data gateway monitoring (`backend/src/signal_deck/gateway.py`,
+  `frontend/src/GatewayView.tsx`, `frontend/src/Topstrip.tsx`,
+  `frontend/src/RunOverview.tsx`): `GET /api/gateway?date=` reads rustle
+  `tt-md-gateway`'s `status.json` and `health_log_YYYYMMDD.jsonl` from
+  `SIGNAL_DECK_GATEWAY_DIR` (default `$SIGNAL_DECK_RUSTLE_CWD/data/_gateway`).
+  A **GATEWAY** Topstrip pill shows ok / warn / down / off and opens the
+  `/gateway` view, which lists upstream sources, clients, drop/eviction
+  counters, and the feed-latency charts. A live run's Latency tab also shows
+  the gateway's `md:*` feed latency for that run's time window.
+
 - Latency chart outlier controls (`frontend/src/RunLatency.tsx`,
   `frontend/src/charts.tsx`, `frontend/src/index.css`): added a **Linear / Log**
   y-axis scale toggle (`PriceScaleMode.Logarithmic`), clickable series legend

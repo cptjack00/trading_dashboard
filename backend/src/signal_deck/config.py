@@ -65,6 +65,11 @@ class Settings:
         self.rustle_backtest_cmd = os.environ.get("SIGNAL_DECK_RUSTLE_BACKTEST_CMD")
         self.rustle_live_cmd = os.environ.get("SIGNAL_DECK_RUSTLE_LIVE_CMD")
         self.ticktrader_cwd = _optional_path("SIGNAL_DECK_TICKTRADER_CWD")
+        # tt-md-gateway's status/health dir; defaults to where rustle's prod
+        # gateway config writes it (`data_dir = <rustle>/data`).
+        self.gateway_dir = _optional_path("SIGNAL_DECK_GATEWAY_DIR") or (
+            self.rustle_cwd / "data" / "_gateway" if self.rustle_cwd else None
+        )
         self.ticktrader_backtest_cmd = os.environ.get("SIGNAL_DECK_TICKTRADER_BACKTEST_CMD")
         self.ticktrader_live_cmd = os.environ.get("SIGNAL_DECK_TICKTRADER_LIVE_CMD")
 

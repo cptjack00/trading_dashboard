@@ -7,6 +7,7 @@ import type { Run } from './RunList'
 import RunPerformance from './RunPerformance'
 import RunMarket from './RunMarket'
 import RunLatency from './RunLatency'
+import { useGateway, vnDate } from './GatewayView'
 import TradeTape, { type TradeRow } from './TradeTape'
 import { LineChart, StepChart } from './charts'
 
@@ -409,10 +410,25 @@ export default function RunOverview({
   const isBacktest = status === 'backtest'
   const visibleTabs = TABS.filter((t) => t.key !== 'latency' || !isBacktest)
 
+  // Shared gateway feed latency for the run's day, clipped to the run's window,
+  // shown next to the run's own channels as `gateway:md:*`.
+  const gateway = useGateway(
+    tab === 'latency' && !isBacktest ? vnDate(run.started_at * 1000) : null,
+    tab === 'latency' && isLive ? 5000 : null,
+  )
+  const gatewayLatency: Record<string, LatencySample[]> = {}
+  if (tab === 'latency' && !isBacktest) {
+    const end = run.ended_at ?? Infinity
+    for (const [ch, samples] of Object.entries(gateway?.channel_latency ?? {})) {
+      const inRun = samples.filter((x) => x.ts >= run.started_at && x.ts <= end)
+      if (inRun.length > 0) gatewayLatency[`gateway:${ch}`] = inRun
+    }
+  }
+
   function renderTab() {
     if (!overview) return <p>Loading…</p>
     if (tab === 'latency') {
-      return <RunLatency channelLatency={overview.channel_latency} health={overview.health} />
+      return <RunLatency channelLatency={{ ...overview.channel_latency, ...gatewayLatency }} health={overview.health} />
     }
     if (tab === 'market') {
       return <RunMarket symbolPrices={overview.symbol_prices} loading={marketLoading} />

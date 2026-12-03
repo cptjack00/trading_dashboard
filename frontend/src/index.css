@@ -2158,3 +2158,54 @@ body.is-resizing-rail {
     box-shadow: 0 0 0 0 rgba(62, 213, 152, 0);
   }
 }
+
+/* MD gateway: topstrip pill + /gateway view */
+.gw-channel {
+  border: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.gw-channel:hover {
+  background: var(--hairline-soft);
+}
+.gw-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ink-faint);
+}
+.gw-dot.ok {
+  background: var(--phosphor);
+}
+.gw-dot.warn {
+  background: var(--amber);
+}
+.gw-dot.down {
+  background: var(--ember);
+}
+.gw-level {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 400;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+.gw-level.warn {
+  color: var(--amber);
+}
+.gw-level.down {
+  color: var(--ember);
+}
+.gw-bad {
+  color: var(--ember);
+}
+.gw-muted {
+  color: var(--ink-faint);
+}
+.gateway-view h3 {
+  margin-top: 18px;
+}

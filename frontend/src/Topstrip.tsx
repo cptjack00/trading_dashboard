@@ -1,9 +1,13 @@
+import { gatewayLevel, useGateway } from './GatewayView'
 import type { Run } from './RunList'
 
 const PROJECTS = ['rustle', 'ticktrader'] as const
 const PROJECT_LABEL: Record<string, string> = { rustle: 'RUSTLE', ticktrader: 'TICKTRADER-PARA' }
 
-export default function Topstrip({ runs }: { runs: Run[] }) {
+export default function Topstrip({ runs, onOpenGateway }: { runs: Run[]; onOpenGateway: () => void }) {
+  const gw = useGateway('', 5000)
+  const level = gatewayLevel(gw)
+  const sources = Object.entries(gw?.status?.upstream ?? {}).filter(([, u]) => u.state !== 'disabled')
   return (
     <header className="topstrip">
       {PROJECTS.map((project) => {
@@ -29,6 +33,22 @@ export default function Topstrip({ runs }: { runs: Run[] }) {
           </div>
         )
       })}
+      {gw?.available && (
+        <button type="button" className="channel gw-channel" onClick={onOpenGateway} title="Market-data gateway">
+          <span className={`gw-dot ${level}`} aria-hidden="true" />
+          <div className="channel-body">
+            <span className="channel-name">GATEWAY <span className={`gw-level ${level}`}>{level}</span></span>
+            <span className="channel-meta">
+              {sources.map(([src, u]) => (
+                <span key={src} className={u.state === 'connected' ? '' : 'gw-bad'}>
+                  {src === 'pinetree' ? 'PT' : src.toUpperCase()}
+                </span>
+              ))}
+              {gw.status && <span>{gw.status.clients.length} clients</span>}
+            </span>
+          </div>
+        </button>
+      )}
     </header>
   )
 }

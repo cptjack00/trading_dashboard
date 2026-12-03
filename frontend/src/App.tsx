@@ -6,6 +6,7 @@ import type { PnLReport } from './PnLReports'
 import RunComparison from './RunComparison'
 import RunList, { useRuns, type Run, type RunStatus } from './RunList'
 import RunOverview from './RunOverview'
+import GatewayView from './GatewayView'
 import Topstrip from './Topstrip'
 import { parseRoute, pushRoute, replaceRoute, type AppRoute, type RunTab } from './routes'
 
@@ -182,6 +183,9 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
         setSelectedKey(null)
         setActiveArtifact(null)
         if (isMobileViewport()) setRailCollapsed(false)
+      } else if (next.view === 'gateway') {
+        setSelectedKey(null)
+        setActiveArtifact(null)
       } else if (next.view === 'artifact') {
         setRailMode('artifacts')
         setSelectedKey(null)
@@ -296,6 +300,16 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
     }
   }
 
+  function openGateway() {
+    setComparing(null)
+    setActiveArtifact(null)
+    setArtifactRouteError(null)
+    setSelectedKey(null)
+    const next: AppRoute = { view: 'gateway' }
+    setRoute(next)
+    pushRoute(next)
+  }
+
   function selectRun(run: Run) {
     setComparing(null)
     setActiveArtifact(null)
@@ -384,11 +398,11 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
 
   const loadingDeepLinkArtifact =
     route.view === 'artifact' && !activeArtifact && !artifactRouteError
-  const hasStageContent = Boolean(activeArtifact || artifactRouteError || loadingDeepLinkArtifact || comparing || selectedRun)
+  const hasStageContent = Boolean(route.view === 'gateway' || activeArtifact || artifactRouteError || loadingDeepLinkArtifact || comparing || selectedRun)
 
   return (
     <div className="shell">
-      <Topstrip runs={runsForDisplay} />
+      <Topstrip runs={runsForDisplay} onOpenGateway={openGateway} />
       <div className={`workspace${hasStageContent ? ' has-stage-content' : ''}${railCollapsed ? ' rail-is-collapsed' : ''}`}>
         {!railCollapsed && (
           <aside className="rail" style={{ '--rail-width': `${railWidth}px` } as CSSProperties}>
@@ -584,7 +598,9 @@ function DashboardShell({ onLoggedOut }: { onLoggedOut: () => void }) {
               <span className="rail-expand-label">{railMode === 'artifacts' ? 'Artifacts' : 'Runs'}</span>
             </button>
           )}
-          {activeArtifact ? (
+          {route.view === 'gateway' && !comparing ? (
+            <GatewayView />
+          ) : activeArtifact ? (
             <ArtifactView
               key={activeArtifact.artifact_id}
               artifact={activeArtifact}

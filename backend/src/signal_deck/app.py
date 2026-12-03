@@ -18,6 +18,7 @@ from .auth import SESSION_COOKIE, create_session_token, verify_session_token
 from .claude_compare import ClaudeCompareManager
 from .config import Settings
 from .config_discovery import PROJECTS, add_config_root, load_config_roots, scan_configs
+from .gateway import gateway_overview
 from .live import SLOT_FILLS_LIMIT, TRADE_TAPE_LIMIT, LiveIngestionManager
 from .pnl_report import PnLReportManager
 from .process_control import ProcessRegistry, RunNotFoundError
@@ -227,6 +228,15 @@ def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIS
         runs.sort(key=lambda r: r.started_at, reverse=True)
         response.headers["X-Total-Count"] = str(len(runs))
         return [asdict(run) for run in runs[offset : offset + limit]]
+
+    @app.get("/api/gateway")
+    def get_gateway(request: Request, date: str | None = None) -> dict:
+        require_session(request)
+        try:
+            day = normalize_date_filter(date)  # also keeps `date` out of path traversal
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return gateway_overview(getattr(settings, "gateway_dir", None), day)
 
     def _require_known_project(project: str) -> None:
         if project not in PROJECTS:

@@ -3,6 +3,7 @@ export type RunTab = 'overview' | 'performance' | 'market' | 'latency'
 export type AppRoute =
   | { view: 'runs' }
   | { view: 'artifacts' }
+  | { view: 'gateway' }
   | { view: 'artifact'; artifactId: string }
   | { view: 'run'; project: string; runId: string; tab?: RunTab }
 
@@ -20,6 +21,9 @@ export function parseRoute(pathname: string, search = ''): AppRoute {
   const clean = pathname.replace(/\/+$/, '') || '/'
   if (clean === '/' || clean === '/runs') {
     return { view: 'runs' }
+  }
+  if (clean === '/gateway') {
+    return { view: 'gateway' }
   }
   if (clean === '/artifacts') {
     return { view: 'artifacts' }
@@ -51,6 +55,8 @@ export function formatRoute(route: AppRoute): string {
       return '/'
     case 'artifacts':
       return '/artifacts'
+    case 'gateway':
+      return '/gateway'
     case 'artifact':
       return `/artifacts/${encodeURIComponent(route.artifactId)}`
     case 'run': {
