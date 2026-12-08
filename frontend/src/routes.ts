@@ -1,4 +1,4 @@
-export type RunTab = 'overview' | 'performance' | 'market' | 'latency'
+export type RunTab = 'overview' | 'performance' | 'market' | 'latency' | 'api'
 
 export type AppRoute =
   | { view: 'runs' }
@@ -7,7 +7,7 @@ export type AppRoute =
   | { view: 'artifact'; artifactId: string }
   | { view: 'run'; project: string; runId: string; tab?: RunTab }
 
-const VALID_RUN_TABS = new Set<RunTab>(['overview', 'performance', 'market', 'latency'])
+const VALID_RUN_TABS = new Set<RunTab>(['overview', 'performance', 'market', 'latency', 'api'])
 
 function safeDecode(segment: string): string {
   try {

@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
 
+from .api_calls import api_call_series
 from .runs import (
     _TICKTRADER_DATE_RE,
     _status,
@@ -672,6 +673,15 @@ class LiveIngestionManager:
             return None
         run_dir, manifest = found
         return self._tail_market_prices(project, run_dir, manifest, None)
+
+    def get_api_calls(self, project: str, run_id: str) -> dict | None:
+        """Broker API call counts by category and HTTP code, for the API calls tab."""
+        found = find_run(
+            self._rustle_root, self._ticktrader_root, project, run_id, cwd=self._cwds.get(project)
+        )
+        if found is None:
+            return None
+        return api_call_series(found[0] / "health_log.jsonl")
 
     def get_overview(self, project: str, run_id: str, *, include_market: bool = True) -> Overview | None:
         key = (project, run_id)

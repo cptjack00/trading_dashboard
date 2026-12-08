@@ -7,6 +7,7 @@ import type { Run } from './RunList'
 import RunPerformance from './RunPerformance'
 import RunMarket from './RunMarket'
 import RunLatency from './RunLatency'
+import RunApiCalls from './RunApiCalls'
 import { useGateway, vnDate } from './GatewayView'
 import TradeTape, { type TradeRow } from './TradeTape'
 import { LineChart, StepChart } from './charts'
@@ -54,13 +55,14 @@ type SSEDelta = {
   fill_history: Record<string, FillsPoint[]>
 }
 
-type Tab = 'overview' | 'performance' | 'market' | 'latency'
+type Tab = 'overview' | 'performance' | 'market' | 'latency' | 'api'
 
 const TABS: { key: Tab; label: string }[] = [
   { key: 'overview', label: 'Overview' },
   { key: 'performance', label: 'Performance' },
   { key: 'market', label: 'Market' },
   { key: 'latency', label: 'Latency' },
+  { key: 'api', label: 'API calls' },
 ]
 
 const EQUITY_BUCKET_SECONDS = 1 // matches live.py's EQUITY_BUCKET_SECONDS
@@ -408,7 +410,7 @@ export default function RunOverview({
 
   const status = overview?.status ?? run.status
   const isBacktest = status === 'backtest'
-  const visibleTabs = TABS.filter((t) => t.key !== 'latency' || !isBacktest)
+  const visibleTabs = TABS.filter((t) => (t.key !== 'latency' && t.key !== 'api') || !isBacktest)
 
   // Shared gateway feed latency for the run's day, clipped to the run's window,
   // shown next to the run's own channels as `gateway:md:*`.
@@ -429,6 +431,9 @@ export default function RunOverview({
     if (!overview) return <p>Loading…</p>
     if (tab === 'latency') {
       return <RunLatency channelLatency={{ ...overview.channel_latency, ...gatewayLatency }} health={overview.health} />
+    }
+    if (tab === 'api') {
+      return <RunApiCalls project={run.project} runId={run.run_id} live={isLive} />
     }
     if (tab === 'market') {
       return <RunMarket symbolPrices={overview.symbol_prices} loading={marketLoading} />

@@ -4,6 +4,12 @@
 
 ### Added
 
+- **API calls** run tab (`backend/src/signal_deck/api_calls.py`,
+  `frontend/src/RunApiCalls.tsx`): `GET /api/runs/{project}/{run_id}/api-calls`
+  reads the run's `health_log.jsonl` (rustle, and now TickTrader-para in the
+  same scheme) and returns broker API call totals and calls/s per HTTP code for
+  replace, place, cancel, order status and other. Rate-limit 429s show in red.
+
 - Market-data gateway monitoring (`backend/src/signal_deck/gateway.py`,
   `frontend/src/GatewayView.tsx`, `frontend/src/Topstrip.tsx`,
   `frontend/src/RunOverview.tsx`): `GET /api/gateway?date=` reads rustle

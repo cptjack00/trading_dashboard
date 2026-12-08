@@ -362,6 +362,14 @@ def create_app(settings: Settings, *, frontend_dist: Path = DEFAULT_FRONTEND_DIS
             raise HTTPException(status_code=404, detail="run not found")
         return {"symbol_prices": _by_key(prices)}
 
+    @app.get("/api/runs/{project}/{run_id}/api-calls")
+    def run_api_calls(project: str, run_id: str, request: Request) -> dict:
+        require_session(request)
+        calls = live_manager.get_api_calls(project, run_id)
+        if calls is None:
+            raise HTTPException(status_code=404, detail="run not found")
+        return calls
+
     @app.get("/api/runs/{project}/{run_id}/trades")
     def run_trades(
         project: str, run_id: str, request: Request, before: float | None = None, limit: int = 100,
