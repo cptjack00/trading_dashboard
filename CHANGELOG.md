@@ -427,6 +427,12 @@
 
 ### Fixed
 
+- PnL compare's on-demand replay (`backend/src/signal_deck/pnl_report.py`)
+  now uses the live config's own `data_dir`, resolved against rustle's cwd.
+  Before, it always pointed at TickTrader-para's `data/`. On hosts where the
+  live run reads gateway data (e.g. `data_dir = "data"` under rustle), it
+  failed with "No matching data files found".
+
 - Shadow run PnL isolation and EOD `_fwd` replay lookup
   (`backend/src/signal_deck/runs.py`, `backend/src/signal_deck/pnl_report.py`,
   `frontend/src/Topstrip.tsx`, `frontend/src/RunList.tsx`,

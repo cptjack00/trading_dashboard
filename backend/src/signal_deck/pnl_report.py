@@ -690,11 +690,18 @@ class PnLReportManager:
                 "and SIGNAL_DECK_RUSTLE_BACKTEST_CMD / SIGNAL_DECK_RUSTLE_CWD is not configured to replay it"
             )
 
-        data_dir = (
-            self._ticktrader_cwd / "data"
-            if self._ticktrader_cwd is not None
-            else Path.home() / "Documents" / "TickTrader-para" / "data"
-        )
+        # Replay against the data the live run read: its own `data_dir`
+        # (relative paths resolve against rustle's cwd, where tt-replay runs).
+        # Only configs without one fall back to TickTrader-para's shared tree.
+        cfg_data_dir = tomllib.loads(src_cfg.read_text(encoding="utf-8")).get("data_dir")
+        if isinstance(cfg_data_dir, str) and cfg_data_dir:
+            data_dir = self._rustle_cwd / cfg_data_dir  # absolute cfg path wins in `/`
+        else:
+            data_dir = (
+                self._ticktrader_cwd / "data"
+                if self._ticktrader_cwd is not None
+                else Path.home() / "Documents" / "TickTrader-para" / "data"
+            )
         with tempfile.TemporaryDirectory(prefix=f"sd_bt_{stem}_") as tmp_dir:
             gen_cfg = make_throwaway_backtest_config(
                 source_config=src_cfg,

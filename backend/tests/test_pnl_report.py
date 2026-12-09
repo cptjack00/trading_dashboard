@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import stat
+import tomllib
 from pathlib import Path
 
 from signal_deck.pnl_report import (
@@ -206,6 +207,7 @@ def test_auto_replay_when_backtest_log_missing(tmp_path: Path):
     bt_out_dir = rustle_root / "bt_wall_v1_live_test99" / "20261120"
     fake_replay.write_text(
         "#!/bin/sh\n"
+        f'cp "$1" "{tmp_path}/seen.toml"\n'
         f'mkdir -p "{bt_out_dir}"\n'
         f"cat << 'EOF' > \"{bt_out_dir}/trade_log.jsonl\"\n"
         f'{_row("s1", "09:00:00.000", "OPEN", 0.0)}\n'
@@ -231,6 +233,10 @@ def test_auto_replay_when_backtest_log_missing(tmp_path: Path):
     assert rep["summary"]["live"]["pnl"] == 1.25
     assert rep["summary"]["bt"]["pnl"] == 2.0
     assert any("Generated checkpoint-free backtest replay" in n for n in rep["notes"])
+    # The replay reads the live config's own data_dir ("data" under rustle's
+    # cwd), not TickTrader-para's tree from ticktrader_cwd.
+    seen = tomllib.loads((tmp_path / "seen.toml").read_text())
+    assert seen["data_dir"] == str((rustle_cwd / "data").resolve())
 
 
 def test_shadow_bar_portfolio_resolves_fwd_replay_without_throwaway_replay(tmp_path: Path):
